@@ -22,7 +22,8 @@ from playwright.async_api import (
     Response,
 )
 
-COOKIES_PATH = Path.home() / ".xhs" / "cookies.json"
+COOKIES_PATH    = Path.home() / ".xhs" / "cookies.json"   # legacy fallback
+BROWSER_PROFILE = Path.home() / ".xhs" / "profile"        # persistent session
 XHS_BASE = "https://www.xiaohongshu.com"
 
 _UA = (
@@ -209,7 +210,6 @@ async def _fetch_fan_count(page: Page, user_id: str) -> int:
 
 async def enrich_with_viral_data(
     notes: list[dict],
-    cookies: list[dict],
     max_fans_threshold: int = 50_000,
 ) -> None:
     """
@@ -226,40 +226,41 @@ async def enrich_with_viral_data(
         return
 
     print(
-        f"\n🌐 打开浏览器窗口抓取 {len(user_ids)} 位作者粉丝数"
-        "（可最小化窗口，继续使用电脑）…"
+        f"\n🌐 打开浏览器窗口抓取 {len(user_ids)} 位作者粉丝数…"
+        "\n   💡 可最小化浏览器窗口，继续使用电脑"
+        "\n   ✋ 抓取完成后浏览器保持打开，请手动关闭\n"
     )
 
     fan_cache: dict[str, int] = {}
 
-    async with async_playwright() as p:
-        # headless=False — visible browser bypasses XHS security checks
-        browser: Browser = await p.chromium.launch(
-            headless=False,
-            args=["--window-size=900,700", "--window-position=100,100"],
-        )
-        ctx: BrowserContext = await browser.new_context(
-            user_agent=_UA,
-            viewport={"width": 900, "height": 700},
-        )
-        await ctx.add_cookies(cookies)
-        page: Page = await ctx.new_page()
+    # Use persistent profile so no re-login needed.
+    # headless=False bypasses XHS bot detection on profile pages.
+    p = await async_playwright().start()
+    ctx: BrowserContext = await p.chromium.launch_persistent_context(
+        str(BROWSER_PROFILE),
+        headless=False,
+        user_agent=_UA,
+        viewport={"width": 1000, "height": 750},
+        args=["--window-position=80,80"],
+    )
+    page: Page = ctx.pages[0] if ctx.pages else await ctx.new_page()
 
-        # Warm up: visit homepage first so subsequent profile pages load cleanly
-        await page.goto(XHS_BASE, wait_until="load", timeout=20_000)
-        await _jitter(1.5, 3.0)
+    # Warm up via homepage
+    await page.goto(XHS_BASE, wait_until="load", timeout=20_000)
+    await _jitter(1.5, 3.0)
 
-        for i, uid in enumerate(user_ids, 1):
-            fans = await _fetch_fan_count(page, uid)
-            fan_cache[uid] = fans
-            label = "—" if fans < 0 else (
-                f"{fans/10000:.1f}万" if fans >= 10000 else str(fans)
-            )
-            print(f"  [{i}/{len(user_ids)}] {uid[:16]}…  粉丝: {label}")
+    for i, uid in enumerate(user_ids, 1):
+        fans = await _fetch_fan_count(page, uid)
+        fan_cache[uid] = fans
+        label = "—" if fans < 0 else (
+            f"{fans/10000:.1f}万" if fans >= 10000 else str(fans)
+        )
+        print(f"  [{i}/{len(user_ids)}] {uid[:16]}…  粉丝: {label}")
+        if i < len(user_ids):
             await _jitter(*_DELAY_BETWEEN_PROFILES)
 
-        await browser.close()
-    print("✅ 粉丝数抓取完成，浏览器已关闭\n")
+    # Do NOT close context — leave browser window open for user
+    print("\n✅ 粉丝数抓取完成！浏览器窗口已保持打开，用完后手动关闭即可。\n")
 
     # Enrich each note
     for note in notes:
@@ -277,24 +278,30 @@ async def enrich_with_viral_data(
 # ── public API ────────────────────────────────────────────────────────────────
 
 async def login() -> None:
-    """Open headed browser, let user log in, save cookies."""
-    COOKIES_PATH.parent.mkdir(parents=True, exist_ok=True)
+    """
+    Open a visible browser with a persistent profile.
+    User logs in once; session is saved to BROWSER_PROFILE for all future runs.
+    """
+    BROWSER_PROFILE.mkdir(parents=True, exist_ok=True)
 
     async with async_playwright() as p:
-        browser: Browser = await p.chromium.launch(headless=False)
-        ctx: BrowserContext = await browser.new_context(user_agent=_UA)
-        page: Page = await ctx.new_page()
+        ctx: BrowserContext = await p.chromium.launch_persistent_context(
+            str(BROWSER_PROFILE),
+            headless=False,
+            user_agent=_UA,
+            viewport={"width": 1280, "height": 900},
+        )
+        page: Page = ctx.pages[0] if ctx.pages else await ctx.new_page()
         await page.goto(XHS_BASE)
 
         print("\n请在打开的浏览器中完成登录（扫码或账号密码均可）。")
-        print("登录成功并看到首页后，回到终端按 [Enter] 保存登录状态…\n")
+        print("登录成功并看到首页后，回到终端按 [Enter] 关闭浏览器…\n")
         input()
 
-        cookies = await ctx.cookies()
-        COOKIES_PATH.write_text(json.dumps(cookies, ensure_ascii=False, indent=2))
-        await browser.close()
+        await ctx.close()
 
-    print(f"✅ 登录信息已保存: {COOKIES_PATH}\n")
+    print(f"✅ 登录状态已保存到: {BROWSER_PROFILE}\n"
+          "   下次运行无需重新登录（会话有效期约 30 天）\n")
 
 
 async def search(
@@ -307,10 +314,9 @@ async def search(
     Search XHS notes, filter to posts within `days` days, return top-N by likes.
     Raises FileNotFoundError if not logged in yet.
     """
-    if not COOKIES_PATH.exists():
+    if not BROWSER_PROFILE.exists():
         raise FileNotFoundError("未找到登录信息，请先运行 `python cli.py login`")
 
-    cookies: list[dict] = json.loads(COOKIES_PATH.read_text())
     cutoff: date = (datetime.now() - timedelta(days=days)).date()
 
     all_notes: list[dict] = []
@@ -324,13 +330,13 @@ async def search(
     search_url = f"{XHS_BASE}/search_result?{qs}"
 
     async with async_playwright() as p:
-        browser: Browser = await p.chromium.launch(headless=True)
-        ctx: BrowserContext = await browser.new_context(
+        ctx: BrowserContext = await p.chromium.launch_persistent_context(
+            str(BROWSER_PROFILE),
+            headless=True,
             user_agent=_UA,
             viewport={"width": 1280, "height": 900},
         )
-        await ctx.add_cookies(cookies)
-        page: Page = await ctx.new_page()
+        page: Page = ctx.pages[0] if ctx.pages else await ctx.new_page()
 
         api_queue: asyncio.Queue = asyncio.Queue()
 
@@ -367,7 +373,7 @@ async def search(
             if len(all_notes) == prev:
                 break  # no new posts — list exhausted
 
-        await browser.close()
+        await ctx.close()
 
     # Client-side date filter → sort by likes → top N
     def _in_window(n: dict) -> bool:

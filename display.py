@@ -484,9 +484,9 @@ td {{ padding:9px 12px; vertical-align:middle }}
 
 <div class="overlay" id="ov" onclick="ovClose(event)">
   <button class="ov-close" onclick="hideOv()">&times;</button>
-  <button class="ov-nav ov-prev" onclick="ovNav(-1,event)">&#8249;</button>
+  <button class="ov-nav ov-prev" onclick="event.stopPropagation();ovNav(-1)">&#8249;</button>
   <img id="ov-img" src="" alt="">
-  <button class="ov-nav ov-next" onclick="ovNav(1,event)">&#8250;</button>
+  <button class="ov-nav ov-next" onclick="event.stopPropagation();ovNav(1)">&#8250;</button>
 </div>
 
 <script>
@@ -567,15 +567,14 @@ function ovOpen(jsonStr, idx) {{
 }}
 function hideOv() {{ document.getElementById('ov').classList.remove('show'); }}
 function ovClose(e) {{ if(e.target===document.getElementById('ov')) hideOv(); }}
-function ovNav(d,e) {{
-  e.stopPropagation();
+function ovNav(d) {{
   imgIdx=(imgIdx+d+imgs.length)%imgs.length;
   document.getElementById('ov-img').src=imgs[imgIdx];
 }}
 document.addEventListener('keydown', e=>{{
-  if(e.key==='Escape') hideOv();
-  if(e.key==='ArrowLeft')  ovNav(-1,{{stopPropagation:():{{}}}});
-  if(e.key==='ArrowRight') ovNav(1,{{stopPropagation:():{{}}}});
+  if(e.key==='Escape')      hideOv();
+  if(e.key==='ArrowLeft')   ovNav(-1);
+  if(e.key==='ArrowRight')  ovNav(1);
 }});
 
 render(sort(DATA));

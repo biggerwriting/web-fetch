@@ -34,6 +34,53 @@ err_console = Console(stderr=True)
 
 # ── commands ──────────────────────────────────────────────────────────────────
 
+@app.command(name="help")
+def help_cmd() -> None:
+    """显示所有命令的快速参考。"""
+    from rich.table import Table
+    from rich import box as rbox
+    from rich.panel import Panel
+
+    console.print()
+    console.print(Panel(
+        "[bold green]xhs[/bold green] — 小红书热点搜索 CLI",
+        subtitle="python cli.py <命令> --help 查看单条命令详情",
+        border_style="green", expand=False,
+    ))
+    console.print()
+
+    t = Table(box=rbox.SIMPLE_HEAD, pad_edge=False, show_edge=False, show_lines=False)
+    t.add_column("命令",   style="bold cyan",  min_width=12)
+    t.add_column("说明",   style="white",      min_width=36)
+    t.add_column("常用参数", style="dim",       min_width=28)
+
+    rows = [
+        ("login",   "首次登录，打开浏览器扫码",              "（无参数）"),
+        ("search",  "搜索关键词，找热门帖子",                 "--days 30  --top 20  --html  --viral"),
+        ("view",    "生成可排序/搜索的 HTML 数据表",          "--out 路径  --no-open"),
+        ("export",  "导出卡片式 HTML（带封面图）",             "--out 路径  --no-open"),
+        ("history", "对比某关键词的历史搜索趋势",              "--limit 10"),
+        ("keywords","列出所有搜过的关键词和次数",              "（无参数）"),
+        ("help",    "显示本帮助",                            "（无参数）"),
+    ]
+    for cmd, desc, params in rows:
+        t.add_row(cmd, desc, params)
+    console.print(t)
+
+    console.print()
+    console.print("[bold]常用流程[/bold]")
+    console.print("  [dim]# 首次使用[/dim]")
+    console.print("  python cli.py login")
+    console.print()
+    console.print("  [dim]# 日常使用[/dim]")
+    console.print("  python cli.py search \"写作\" --days 30          [dim]# 搜索[/dim]")
+    console.print("  python cli.py view   \"写作\"                     [dim]# 表格查看[/dim]")
+    console.print("  python cli.py search \"写作\" --days 30 --viral   [dim]# 补抓粉丝数[/dim]")
+    console.print()
+    console.print("[dim]数据存储：~/.xhs/profile/（登录态）  ~/.xhs/history.db（历史）[/dim]")
+    console.print()
+
+
 @app.command()
 def login() -> None:
     """首次使用：打开浏览器手动完成登录，保存 Cookie 供后续复用。"""
@@ -94,8 +141,7 @@ def search(
 
         if viral and notes:
             progress.update(task, description=f"正在抓取 {len({n['author_user_id'] for n in notes if n.get('author_user_id')})} 位作者的粉丝数…")
-            cookies = __import__('json').loads(scraper.COOKIES_PATH.read_text())
-            asyncio.run(scraper.enrich_with_viral_data(notes, cookies, max_fans_threshold=fans_max))
+            asyncio.run(scraper.enrich_with_viral_data(notes, max_fans_threshold=fans_max))
             # Re-sort by viral_score when in viral mode
             notes.sort(key=lambda n: n.get("viral_score", 0), reverse=True)
 
