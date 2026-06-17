@@ -200,6 +200,42 @@ python3 -m venv .venv
 | `export "关键词"` | 把最近一次搜索结果导出为卡片式 HTML |
 | `keywords` | 列出所有搜索过的关键词及次数 |
 | `history "关键词"` | 查看该关键词的历史搜索记录 |
+| `search "关键词" --deep` | 深度模式：抓取帖子正文、评论、作者主页 |
+| `serve start` | 启动本地 Web 服务（默认端口 8765） |
+| `serve stop` | 停止 Web 服务 |
+
+---
+
+## 深度抓取（`--deep` 模式）
+
+```bash
+# 搜索 + 深度抓取正文/评论/作者（较慢，每篇帖子间隔 8~15 秒）
+.venv/bin/python cli.py search "写作" --days 30 --deep
+
+# 强制重新抓取已有数据
+.venv/bin/python cli.py search "写作" --days 30 --deep --force-refetch
+```
+
+深度抓取会打开可见浏览器窗口（用于规避风控），可最小化后继续使用电脑。
+抓取结果保存到 `~/.xhs/history.db`（`notes` / `authors` / `comments` 三张表）。
+
+## 本地 Web 服务
+
+```bash
+# 启动（默认端口 8765，自动打开浏览器）
+.venv/bin/python cli.py serve start
+
+# 指定端口，不自动打开浏览器
+.venv/bin/python cli.py serve start --port 9000 --no-open
+
+# 停止
+.venv/bin/python cli.py serve stop
+```
+
+Web 服务在后台运行，提供：
+- **首页**：所有搜索过的关键词卡片
+- **帖子列表**：点击关键词查看热帖，带封面图和数据
+- **详情抽屉**：点击已深度抓取的帖子，展开正文、作者信息、评论
 
 ---
 
