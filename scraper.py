@@ -8,6 +8,7 @@ Stop scrolling once we encounter posts older than `days` days.
 
 import asyncio
 import json
+import random
 import re
 import urllib.parse
 from datetime import datetime, date, timedelta
@@ -29,6 +30,16 @@ _UA = (
     "AppleWebKit/537.36 (KHTML, like Gecko) "
     "Chrome/124.0.0.0 Safari/537.36"
 )
+
+# Delay ranges (seconds) — keep requests low-profile
+_DELAY_AFTER_LOAD   = (2.0, 4.0)   # after initial page load
+_DELAY_BETWEEN_SCROLL = (3.0, 6.0) # between each scroll
+_DELAY_BETWEEN_PROFILES = (2.5, 5.0)  # between author profile fetches
+
+
+async def _jitter(lo: float, hi: float) -> None:
+    """Sleep for a random duration in [lo, hi] seconds."""
+    await asyncio.sleep(random.uniform(lo, hi))
 
 
 # ── helpers ───────────────────────────────────────────────────────────────────
@@ -165,7 +176,7 @@ async def _fetch_fan_count(page: Page, user_id: str) -> int:
             wait_until="networkidle",
             timeout=15_000,
         )
-        await asyncio.sleep(0.8)
+        await _jitter(*_DELAY_AFTER_LOAD)
 
         # Walk DOM: find the element whose text is exactly "粉丝",
         # then grab its previous sibling's text (which is the count).
@@ -220,7 +231,7 @@ async def enrich_with_viral_data(
         for uid in user_ids:
             fans = await _fetch_fan_count(page, uid)
             fan_cache[uid] = fans
-            await asyncio.sleep(0.6)   # polite pacing
+            await _jitter(*_DELAY_BETWEEN_PROFILES)
 
         await browser.close()
 
@@ -264,7 +275,7 @@ async def search(
     keyword: str,
     days: int = 7,
     top: int = 10,
-    max_scrolls: int = 12,
+    max_scrolls: int = 6,
 ) -> list[dict]:
     """
     Search XHS notes, filter to posts within `days` days, return top-N by likes.
@@ -313,7 +324,7 @@ async def search(
 
         # Initial load
         await page.goto(search_url, wait_until="networkidle", timeout=30_000)
-        await asyncio.sleep(1.5)
+        await _jitter(*_DELAY_AFTER_LOAD)
 
         while not api_queue.empty():
             _extract_notes(await api_queue.get(), all_notes, seen_ids)
@@ -322,7 +333,7 @@ async def search(
         for _ in range(max_scrolls):
             prev = len(all_notes)
             await page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
-            await asyncio.sleep(2.0)
+            await _jitter(*_DELAY_BETWEEN_SCROLL)
 
             while not api_queue.empty():
                 _extract_notes(await api_queue.get(), all_notes, seen_ids)
