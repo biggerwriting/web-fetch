@@ -271,7 +271,7 @@ async function openNote(note) {
 function renderDetail(data, fallbackUrl) {
   const { note, author, comments } = data;
   carImages = (() => {
-    try { return JSON.parse(note.image_urls || '[]'); } catch { return []; }
+    const iu = note.image_urls; return Array.isArray(iu) ? iu : (iu ? JSON.parse(iu) : []);
   })();
   carIdx = 0;
 
