@@ -1,1 +1,391 @@
-<!DOCTYPE html><html><head><title>XHS</title></head><body>loading…</body></html>
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>小红书搜索记录</title>
+  <style>
+    :root {
+      --bg: #0f0f0f; --surface: #1a1a1a; --surface2: #242424;
+      --border: #2e2e2e; --text: #e8e8e8; --dim: #888;
+      --accent: #ff2d55; --accent-dim: rgba(255,45,85,.15);
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { background: var(--bg); color: var(--text);
+           font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+           min-height: 100vh; }
+
+    /* ── header ── */
+    header { padding: 16px 24px; border-bottom: 1px solid var(--border);
+             display: flex; align-items: center; gap: 14px; position: sticky;
+             top: 0; background: var(--bg); z-index: 50; }
+    #back-btn { cursor: pointer; color: var(--accent); font-size: 14px;
+                display: none; user-select: none; }
+    #back-btn:hover { text-decoration: underline; }
+    header h1 { font-size: 16px; font-weight: 600; }
+
+    /* ── main ── */
+    main { padding: 24px; max-width: 1200px; margin: 0 auto; }
+    .loading { text-align: center; padding: 80px 0; color: var(--dim); font-size: 14px; }
+
+    /* ── grids ── */
+    .kw-grid { display: grid;
+               grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 14px; }
+    .note-grid { display: grid;
+                 grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 14px; }
+
+    /* ── keyword card ── */
+    .kw-card { background: var(--surface); border-radius: 12px; padding: 20px;
+               cursor: pointer; transition: transform .15s, box-shadow .15s;
+               border: 1px solid transparent; }
+    .kw-card:hover { transform: translateY(-2px);
+                     box-shadow: 0 6px 20px rgba(0,0,0,.4);
+                     border-color: var(--border); }
+    .kw-card .kw-name { font-size: 20px; font-weight: 700; margin-bottom: 8px; }
+    .kw-card .kw-meta { font-size: 12px; color: var(--dim); line-height: 1.6; }
+
+    /* ── note card ── */
+    .note-card { background: var(--surface); border-radius: 12px; overflow: hidden;
+                 cursor: pointer; transition: transform .15s, box-shadow .15s;
+                 border: 1px solid transparent; }
+    .note-card:hover { transform: translateY(-2px); box-shadow: 0 6px 20px rgba(0,0,0,.4); }
+    .note-card.deep { border-color: var(--accent); }
+    .note-card .cover { width: 100%; aspect-ratio: 3/4; object-fit: cover;
+                        background: var(--surface2); display: block; }
+    .note-card .cover-placeholder { width: 100%; aspect-ratio: 3/4; background: var(--surface2); }
+    .note-card .info { padding: 10px 12px 12px; }
+    .note-card .note-title { font-size: 13px; font-weight: 500; line-height: 1.45;
+                              margin-bottom: 7px; display: -webkit-box;
+                              -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .note-card .stats { display: flex; gap: 8px; font-size: 12px; color: var(--dim); flex-wrap: wrap; }
+    .note-card .note-author { margin-top: 6px; font-size: 11px; color: var(--dim); }
+    .badge { font-size: 10px; padding: 1px 5px; border-radius: 4px;
+             background: var(--accent); color: #fff; margin-left: 5px;
+             vertical-align: middle; }
+
+    /* ── drawer overlay ── */
+    .overlay { position: fixed; inset: 0; background: rgba(0,0,0,.55);
+               z-index: 100; display: none; }
+    .overlay.open { display: block; }
+
+    /* ── drawer ── */
+    .drawer { position: fixed; right: 0; top: 0; bottom: 0;
+              width: min(620px, 100vw); background: var(--surface);
+              z-index: 101; overflow-y: auto;
+              transform: translateX(100%); transition: transform .25s ease;
+              box-shadow: -8px 0 32px rgba(0,0,0,.5); }
+    .drawer.open { transform: translateX(0); }
+    .drawer-header { padding: 14px 18px; border-bottom: 1px solid var(--border);
+                     display: flex; justify-content: space-between; align-items: center;
+                     position: sticky; top: 0; background: var(--surface); z-index: 1; }
+    .drawer-header span { font-weight: 600; font-size: 14px; }
+    .close-btn { background: none; border: none; color: var(--dim);
+                 font-size: 20px; cursor: pointer; line-height: 1; padding: 2px 4px; }
+    .close-btn:hover { color: var(--text); }
+
+    /* ── carousel ── */
+    .carousel { position: relative; background: #000; min-height: 200px; }
+    .carousel img { width: 100%; max-height: 420px; object-fit: contain; display: block; }
+    .car-btn { position: absolute; top: 50%; transform: translateY(-50%);
+               background: rgba(0,0,0,.5); border: none; color: #fff;
+               font-size: 22px; padding: 8px 12px; cursor: pointer; z-index: 2; }
+    .car-btn.prev { left: 0; border-radius: 0 4px 4px 0; }
+    .car-btn.next { right: 0; border-radius: 4px 0 0 4px; }
+    .car-counter { position: absolute; bottom: 8px; right: 10px;
+                   background: rgba(0,0,0,.6); color: #fff;
+                   font-size: 11px; padding: 2px 7px; border-radius: 10px; }
+
+    /* ── sections ── */
+    .sec { padding: 16px 18px; border-bottom: 1px solid var(--border); }
+    .sec-label { font-size: 11px; color: var(--dim); text-transform: uppercase;
+                 letter-spacing: .6px; margin-bottom: 12px; }
+    .note-body { font-size: 14px; line-height: 1.75; white-space: pre-wrap;
+                 word-break: break-word; }
+    .note-stats { margin-top: 10px; font-size: 12px; color: var(--dim); }
+
+    /* ── author block ── */
+    .author-row { display: flex; gap: 12px; align-items: flex-start; }
+    .author-av { width: 46px; height: 46px; border-radius: 50%; object-fit: cover;
+                 background: var(--surface2); flex-shrink: 0; }
+    .author-name { font-weight: 600; font-size: 14px; margin-bottom: 3px; }
+    .author-bio { font-size: 12px; color: var(--dim); line-height: 1.5; }
+    .author-counts { display: flex; gap: 18px; margin-top: 10px; }
+    .author-count .num { font-weight: 600; font-size: 15px; }
+    .author-count .lbl { font-size: 11px; color: var(--dim); }
+    .recent-grid { display: grid; grid-template-columns: repeat(4, 1fr);
+                   gap: 8px; margin-top: 14px; }
+    .recent-item img { width: 100%; aspect-ratio: 1; object-fit: cover;
+                       border-radius: 6px; background: var(--surface2); display: block; }
+    .recent-item .r-title { font-size: 11px; color: var(--dim); margin-top: 4px;
+                             display: -webkit-box; -webkit-line-clamp: 2;
+                             -webkit-box-orient: vertical; overflow: hidden; }
+
+    /* ── comments ── */
+    .comment { padding: 10px 0; border-bottom: 1px solid var(--border); }
+    .comment:last-child { border-bottom: none; }
+    .c-header { display: flex; justify-content: space-between;
+                align-items: baseline; margin-bottom: 4px; }
+    .c-author { font-size: 13px; font-weight: 500; }
+    .c-meta { font-size: 11px; color: var(--dim); }
+    .c-text { font-size: 13px; line-height: 1.55; }
+
+    /* ── external link ── */
+    .ext-btn { display: inline-flex; align-items: center; gap: 5px;
+               font-size: 12px; color: var(--accent); text-decoration: none;
+               border: 1px solid var(--accent); padding: 5px 10px; border-radius: 6px; }
+    .ext-btn:hover { background: var(--accent-dim); }
+
+    /* ── no-deep notice ── */
+    .no-deep { font-size: 13px; color: var(--dim); line-height: 1.6; }
+    .no-deep code { background: var(--surface2); padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+  </style>
+</head>
+<body>
+
+<header>
+  <span id="back-btn" onclick="goHome()">← 返回</span>
+  <h1 id="page-title">小红书搜索记录</h1>
+</header>
+
+<main id="main">
+  <div class="loading">加载中…</div>
+</main>
+
+<div class="overlay" id="overlay" onclick="closeDrawer()"></div>
+<div class="drawer" id="drawer">
+  <div class="drawer-header">
+    <span>帖子详情</span>
+    <button class="close-btn" onclick="closeDrawer()">✕</button>
+  </div>
+  <div id="drawer-body"></div>
+</div>
+
+<script>
+/* ── state ── */
+let currentKeyword = '';
+let carImages = [];
+let carIdx = 0;
+
+/* ── dom refs ── */
+const mainEl    = document.getElementById('main');
+const backBtn   = document.getElementById('back-btn');
+const pageTitle = document.getElementById('page-title');
+const overlay   = document.getElementById('overlay');
+const drawer    = document.getElementById('drawer');
+const drawerBody = document.getElementById('drawer-body');
+
+/* ── init ── */
+loadKeywords();
+
+/* ── navigation ── */
+function goHome() {
+  currentKeyword = '';
+  backBtn.style.display = 'none';
+  pageTitle.textContent = '小红书搜索记录';
+  loadKeywords();
+}
+
+function closeDrawer() {
+  drawer.classList.remove('open');
+  overlay.classList.remove('open');
+}
+
+/* ── pages ── */
+async function loadKeywords() {
+  mainEl.innerHTML = '<div class="loading">加载中…</div>';
+  const data = await api('/api/keywords');
+  if (!data.length) {
+    mainEl.innerHTML = '<div class="loading">暂无搜索记录，请先运行 <code>python cli.py search "关键词"</code></div>';
+    return;
+  }
+  mainEl.innerHTML = '<div class="kw-grid" id="kw-grid"></div>';
+  data.forEach(kw => {
+    const card = el('div', 'kw-card');
+    card.innerHTML = `
+      <div class="kw-name">${esc(kw.keyword)}</div>
+      <div class="kw-meta">${kw.note_count} 条帖子</div>
+      <div class="kw-meta">${(kw.last_searched_at || '').slice(0, 10)}</div>`;
+    card.onclick = () => loadNotes(kw.keyword);
+    document.getElementById('kw-grid').appendChild(card);
+  });
+}
+
+async function loadNotes(keyword) {
+  currentKeyword = keyword;
+  backBtn.style.display = 'inline';
+  pageTitle.textContent = `"${keyword}" 的热帖`;
+  mainEl.innerHTML = '<div class="loading">加载中…</div>';
+  const data = await api(`/api/notes?keyword=${encodeURIComponent(keyword)}`);
+  if (!data.length) {
+    mainEl.innerHTML = '<div class="loading">暂无数据</div>';
+    return;
+  }
+  mainEl.innerHTML = '<div class="note-grid" id="note-grid"></div>';
+  const grid = document.getElementById('note-grid');
+  data.forEach(note => {
+    const card = el('div', 'note-card' + (note.deep_fetched_at ? ' deep' : ''));
+    const coverHtml = note.cover_url
+      ? `<img class="cover" src="${esc(note.cover_url)}" loading="lazy" onerror="this.classList.add('hidden')">`
+      : `<div class="cover-placeholder"></div>`;
+    card.innerHTML = `
+      ${coverHtml}
+      <div class="info">
+        <div class="note-title">${esc(note.title || '（无标题）')}${note.deep_fetched_at ? '<span class="badge">详情</span>' : ''}</div>
+        <div class="stats">
+          <span>❤️ ${fmt(note.likes)}</span>
+          <span>⭐ ${fmt(note.collects)}</span>
+          <span>💬 ${fmt(note.comments_count)}</span>
+        </div>
+        <div class="note-author">@${esc(note.author_nickname || '—')} · ${note.published_at || ''}</div>
+      </div>`;
+    card.onclick = () => openNote(note);
+    grid.appendChild(card);
+  });
+}
+
+async function openNote(note) {
+  drawerBody.innerHTML = '<div class="loading">加载中…</div>';
+  drawer.classList.add('open');
+  overlay.classList.add('open');
+
+  if (!note.deep_fetched_at) {
+    drawerBody.innerHTML = `
+      <div class="sec">
+        <div style="margin-bottom:12px">
+          <a class="ext-btn" href="${esc(note.url)}" target="_blank">在小红书查看 ↗</a>
+        </div>
+        <p class="no-deep">该帖子尚未深度抓取。<br>
+        运行 <code>python cli.py search "${esc(currentKeyword)}" --deep</code> 可获取正文、评论和作者信息。</p>
+      </div>`;
+    return;
+  }
+
+  const data = await api(`/api/note/${encodeURIComponent(note.note_id)}`);
+  if (!data || !data.note) {
+    drawerBody.innerHTML = '<div class="sec"><p class="no-deep">加载失败</p></div>';
+    return;
+  }
+  renderDetail(data, note.url);
+}
+
+function renderDetail(data, fallbackUrl) {
+  const { note, author, comments } = data;
+  carImages = (() => {
+    try { return JSON.parse(note.image_urls || '[]'); } catch { return []; }
+  })();
+  carIdx = 0;
+
+  let html = '';
+
+  /* carousel */
+  if (carImages.length) {
+    html += `<div class="carousel" id="car">
+      <img id="car-img" src="${esc(carImages[0])}" onerror="this.style.display='none'">
+      ${carImages.length > 1 ? `
+        <button class="car-btn prev" onclick="carPrev()">‹</button>
+        <button class="car-btn next" onclick="carNext()">›</button>
+        <span class="car-counter" id="car-cnt">1/${carImages.length}</span>` : ''}
+    </div>`;
+  }
+
+  /* content */
+  html += `<div class="sec">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;gap:10px">
+      <strong style="font-size:15px;line-height:1.4">${esc(note.title || '（无标题）')}</strong>
+      <a class="ext-btn" href="${esc(note.url || fallbackUrl)}" target="_blank" style="flex-shrink:0">查看原帖 ↗</a>
+    </div>
+    <div class="note-body">${esc(note.content || '（正文为空）')}</div>
+    <div class="note-stats">❤️ ${fmt(note.likes)} &nbsp;⭐ ${fmt(note.collects)} &nbsp;💬 ${fmt(note.comments_count)} &nbsp;· ${note.published_at || ''}</div>
+  </div>`;
+
+  /* author */
+  if (author) {
+    const recentParsed = author.recent_notes || [];
+    const recentHtml = recentParsed.slice(0, 8).map(n => `
+      <div class="recent-item">
+        <img src="${esc(n.cover_url || '')}" loading="lazy" onerror="this.style.opacity='.3'">
+        <div class="r-title">${esc(n.title || '')}</div>
+      </div>`).join('');
+
+    html += `<div class="sec">
+      <div class="sec-label">作者</div>
+      <div class="author-row">
+        <img class="author-av" src="${esc(author.avatar_url || '')}" onerror="this.src=''">
+        <div style="flex:1">
+          <div class="author-name">@${esc(author.nickname || '—')}</div>
+          <div class="author-bio">${esc(author.bio || '')}</div>
+          <div class="author-counts">
+            <div class="author-count"><div class="num">${fmt(author.fans)}</div><div class="lbl">粉丝</div></div>
+            <div class="author-count"><div class="num">${fmt(author.following)}</div><div class="lbl">关注</div></div>
+            <div class="author-count"><div class="num">${fmt(author.likes_received)}</div><div class="lbl">获赞</div></div>
+          </div>
+        </div>
+      </div>
+      ${recentHtml ? `<div class="recent-grid">${recentHtml}</div>` : ''}
+    </div>`;
+  }
+
+  /* comments */
+  if (comments && comments.length) {
+    const cHtml = comments.map(c => `
+      <div class="comment">
+        <div class="c-header">
+          <span class="c-author">${esc(c.author_name || '匿名')}</span>
+          <span class="c-meta">${esc(c.created_at || '')}${c.likes ? ' · ❤️ ' + c.likes : ''}</span>
+        </div>
+        <div class="c-text">${esc(c.content || '')}</div>
+      </div>`).join('');
+    html += `<div class="sec">
+      <div class="sec-label">评论（${comments.length} 条）</div>
+      ${cHtml}
+    </div>`;
+  }
+
+  drawerBody.innerHTML = html;
+}
+
+/* ── carousel controls ── */
+function carPrev() {
+  if (!carImages.length) return;
+  carIdx = (carIdx - 1 + carImages.length) % carImages.length;
+  document.getElementById('car-img').src = carImages[carIdx];
+  document.getElementById('car-cnt').textContent = `${carIdx + 1}/${carImages.length}`;
+}
+function carNext() {
+  if (!carImages.length) return;
+  carIdx = (carIdx + 1) % carImages.length;
+  document.getElementById('car-img').src = carImages[carIdx];
+  document.getElementById('car-cnt').textContent = `${carIdx + 1}/${carImages.length}`;
+}
+
+/* ── keyboard nav ── */
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') closeDrawer();
+  if (e.key === 'ArrowLeft')  carPrev();
+  if (e.key === 'ArrowRight') carNext();
+});
+
+/* ── helpers ── */
+async function api(url) {
+  try {
+    const r = await fetch(url);
+    if (!r.ok) return Array.isArray(await r.json()) ? [] : {};
+    return r.json();
+  } catch { return []; }
+}
+function el(tag, cls) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  return e;
+}
+function esc(s) {
+  return (s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+function fmt(n) {
+  if (n == null || n < 0) return '—';
+  if (n >= 10000) return (n / 10000).toFixed(1) + '万';
+  return String(n);
+}
+</script>
+</body>
+</html>
