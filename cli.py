@@ -1,0 +1,166 @@
+"""
+cli.py — Entry point for the xhs command-line tool.
+
+Usage:
+  python cli.py login                          # one-time browser login
+  python cli.py search "写作"                  # top 10 posts, last 7 days
+  python cli.py search "写作" --days 14 -n 20  # customise window & count
+  python cli.py export "写作"                  # re-export last search as HTML
+  python cli.py history "写作"                 # trend view of past searches
+"""
+
+import asyncio
+from pathlib import Path
+from typing import Optional
+
+import typer
+from rich.console import Console
+from rich.progress import Progress, SpinnerColumn, TextColumn
+
+import display
+import scraper
+import storage
+
+app = typer.Typer(
+    name="xhs",
+    help="小红书热点搜索 — 查找近 N 天点赞最多的帖子",
+    add_completion=False,
+    pretty_exceptions_show_locals=False,
+)
+
+console = Console()
+err_console = Console(stderr=True)
+
+
+# ── commands ──────────────────────────────────────────────────────────────────
+
+@app.command()
+def login() -> None:
+    """首次使用：打开浏览器手动完成登录，保存 Cookie 供后续复用。"""
+    asyncio.run(scraper.login())
+
+
+@app.command()
+def search(
+    keyword: str = typer.Argument(..., help="搜索关键词，例如：写作"),
+    days: int = typer.Option(
+        7, "--days", "-d",
+        help="只看最近 N 天内发布的帖子",
+        min=1, max=90,
+    ),
+    top: int = typer.Option(
+        10, "--top", "-n",
+        help="返回点赞最多的前 N 条",
+        min=1, max=50,
+    ),
+    save: bool = typer.Option(
+        True, "--save/--no-save",
+        help="是否将本次结果保存到本地历史",
+    ),
+    html: bool = typer.Option(
+        False, "--html",
+        help="搜索完成后自动导出 HTML 并在浏览器中打开",
+    ),
+) -> None:
+    """搜索近 N 天内点赞最多的小红书帖子。"""
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        transient=True,
+    ) as progress:
+        progress.add_task(
+            f"正在搜索「{keyword}」（近{days}天，取前{top}条）…",
+            total=None,
+        )
+        try:
+            notes = asyncio.run(scraper.search(keyword, days=days, top=top))
+        except FileNotFoundError as exc:
+            err_console.print(f"\n[bold red]错误：[/bold red]{exc}\n")
+            raise typer.Exit(code=1)
+        except Exception as exc:
+            err_console.print(
+                f"\n[bold red]搜索失败：[/bold red]{exc}\n"
+                "[dim]提示：Cookie 可能已过期，请重新运行 `python cli.py login`[/dim]\n"
+            )
+            raise typer.Exit(code=1)
+
+    display.show_results(notes, keyword, days)
+
+    if save and notes:
+        storage.save(keyword, days, top, notes)
+        console.print("[dim]💾 结果已保存到本地历史[/dim]\n")
+
+    if html and notes:
+        path = display.export_html(notes, keyword, days)
+        console.print(f"[green]✅ HTML 已导出：[/green][dim]{path}[/dim]\n")
+
+
+@app.command()
+def export(
+    keyword: str = typer.Argument(..., help="关键词（导出该词最近一次搜索结果）"),
+    out: Optional[Path] = typer.Option(
+        None, "--out", "-o",
+        help="输出文件路径（默认：当前目录 xhs_<keyword>_<时间>.html）",
+    ),
+    no_open: bool = typer.Option(
+        False, "--no-open",
+        help="不自动打开浏览器",
+    ),
+) -> None:
+    """将最近一次搜索结果导出为 HTML，在浏览器中带图查看。"""
+    records = storage.load(keyword, limit=1)
+    if not records:
+        err_console.print(
+            f"\n[yellow]未找到「{keyword}」的历史记录，请先运行 search 命令。[/yellow]\n"
+        )
+        raise typer.Exit(code=1)
+
+    notes = records[0]["notes"]
+    days  = records[0]["days"]
+    path = display.export_html(
+        notes, keyword, days,
+        out_path=out,
+        open_browser=not no_open,
+    )
+    console.print(f"[green]✅ 已导出 {len(notes)} 条结果：[/green][dim]{path}[/dim]\n")
+
+
+@app.command()
+def keywords() -> None:
+    """列出所有搜索过的关键词及搜索次数。"""
+    rows = storage.list_keywords()
+    if not rows:
+        console.print("\n[yellow]还没有任何搜索记录。[/yellow]\n")
+        return
+
+    from rich.table import Table
+    from rich import box
+    console.print()
+    table = Table(box=box.SIMPLE_HEAD, pad_edge=False, show_edge=False)
+    table.add_column("关键词", style="bold white", min_width=12)
+    table.add_column("搜索次数", style="cyan",  width=10, justify="right")
+    table.add_column("最近搜索时间", style="dim", width=20)
+    for r in rows:
+        table.add_row(r["keyword"], str(r["count"]), r["last_at"])
+    console.print(table)
+    console.print(f"[dim]共 {len(rows)} 个关键词[/dim]\n")
+
+
+@app.command()
+def history(
+    keyword: str = typer.Argument(..., help="查看该关键词的历史搜索记录"),
+    limit: int = typer.Option(
+        5, "--limit", "-n",
+        help="显示最近 N 次记录",
+        min=1, max=20,
+    ),
+) -> None:
+    """查看某关键词的历史搜索记录（可用于热度趋势对比）。"""
+    records = storage.load(keyword, limit=limit)
+    display.show_history(records, keyword)
+
+
+# ── entry point ───────────────────────────────────────────────────────────────
+
+if __name__ == "__main__":
+    app()

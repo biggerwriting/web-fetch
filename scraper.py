@@ -1,0 +1,259 @@
+"""
+scraper.py — Playwright-based Xiaohongshu search scraper.
+
+Strategy: sort results by newest, intercept XHR responses from
+edith.xiaohongshu.com/api/sns/web/v1/search/notes.
+Stop scrolling once we encounter posts older than `days` days.
+"""
+
+import asyncio
+import json
+import re
+import urllib.parse
+from datetime import datetime, date, timedelta
+from pathlib import Path
+
+from playwright.async_api import (
+    async_playwright,
+    Browser,
+    BrowserContext,
+    Page,
+    Response,
+)
+
+COOKIES_PATH = Path.home() / ".xhs" / "cookies.json"
+XHS_BASE = "https://www.xiaohongshu.com"
+
+_UA = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/124.0.0.0 Safari/537.36"
+)
+
+
+# ── helpers ───────────────────────────────────────────────────────────────────
+
+def _parse_count(raw) -> int:
+    """Convert '2.3万' / '1.1亿' / '1873' → int."""
+    s = str(raw).strip()
+    if not s or s in {"0", "—", "-", ""}:
+        return 0
+    try:
+        if "亿" in s:
+            return int(float(s.replace("亿", "")) * 1_0000_0000)
+        if "万" in s:
+            return int(float(s.replace("万", "")) * 10_000)
+        return int(s)
+    except (ValueError, AttributeError):
+        return 0
+
+
+def _parse_publish_date(corner_tags: list) -> str:
+    """
+    Extract publish date from corner_tag_info list.
+    Handles formats: '06-08' (MM-DD), '3天前', '2小时前'.
+    Returns 'YYYY-MM-DD' or '—'.
+    """
+    today = datetime.now()
+
+    for tag in (corner_tags or []):
+        if tag.get("type") != "publish_time":
+            continue
+        text = tag.get("text", "")
+
+        # "06-08" → resolve year (if date is in the future, use last year)
+        if re.match(r"^\d{2}-\d{2}$", text):
+            month, day = int(text[:2]), int(text[3:])
+            try:
+                candidate = datetime(today.year, month, day)
+                if candidate.date() > today.date():
+                    candidate = datetime(today.year - 1, month, day)
+                return candidate.strftime("%Y-%m-%d")
+            except ValueError:
+                return text
+
+        # "3天前"
+        m = re.search(r"(\d+)天前", text)
+        if m:
+            return (today - timedelta(days=int(m.group(1)))).strftime("%Y-%m-%d")
+
+        # "2小时前" / "30分钟前" → today
+        if "小时前" in text or "分钟前" in text or "刚刚" in text:
+            return today.strftime("%Y-%m-%d")
+
+        return text  # fallback: return raw text
+
+    return "—"
+
+
+def _extract_notes(
+    data: dict,
+    notes: list[dict],
+    seen_ids: set[str],
+) -> None:
+    """Parse one API response body and append new notes (no cutoff logic here)."""
+    items: list = (
+        data.get("data", {}).get("items")
+        or data.get("items")
+        or []
+    )
+
+    for item in items:
+        card: dict = item.get("note_card") or item
+        note_id: str = str(item.get("id") or card.get("note_id") or "")
+        if not note_id or note_id in seen_ids:
+            continue
+        seen_ids.add(note_id)
+
+        # Cover image
+        cover: dict = card.get("cover") or {}
+        cover_url: str = cover.get("url_default") or cover.get("url_pre") or ""
+
+        # All images
+        image_urls: list[str] = []
+        for img in card.get("image_list") or []:
+            for info in img.get("info_list") or []:
+                if info.get("image_scene") == "WB_DFT":
+                    image_urls.append(info["url"])
+                    break
+
+        # Interaction counts
+        interact: dict = card.get("interact_info") or {}
+        likes    = _parse_count(interact.get("liked_count", 0))
+        collects = _parse_count(interact.get("collected_count", 0))
+        comments = _parse_count(interact.get("comment_count", 0))
+
+        # Author
+        user: dict = card.get("user") or {}
+        author        = user.get("nickname") or user.get("nick_name") or "—"
+        author_avatar = user.get("avatar") or ""
+
+        # Date from corner_tag_info
+        pub_date_str = _parse_publish_date(card.get("corner_tag_info") or [])
+
+        notes.append(
+            {
+                "id":            note_id,
+                "title":         card.get("display_title") or card.get("title") or "（无标题）",
+                "published_at":  pub_date_str,
+                "likes":         likes,
+                "collects":      collects,
+                "comments":      comments,
+                "author":        author,
+                "author_avatar": author_avatar,
+                "cover_url":     cover_url,
+                "image_urls":    image_urls,
+                "type":          card.get("type", "normal"),
+                "url":           f"{XHS_BASE}/explore/{note_id}",
+            }
+        )
+
+
+# ── public API ────────────────────────────────────────────────────────────────
+
+async def login() -> None:
+    """Open headed browser, let user log in, save cookies."""
+    COOKIES_PATH.parent.mkdir(parents=True, exist_ok=True)
+
+    async with async_playwright() as p:
+        browser: Browser = await p.chromium.launch(headless=False)
+        ctx: BrowserContext = await browser.new_context(user_agent=_UA)
+        page: Page = await ctx.new_page()
+        await page.goto(XHS_BASE)
+
+        print("\n请在打开的浏览器中完成登录（扫码或账号密码均可）。")
+        print("登录成功并看到首页后，回到终端按 [Enter] 保存登录状态…\n")
+        input()
+
+        cookies = await ctx.cookies()
+        COOKIES_PATH.write_text(json.dumps(cookies, ensure_ascii=False, indent=2))
+        await browser.close()
+
+    print(f"✅ 登录信息已保存: {COOKIES_PATH}\n")
+
+
+async def search(
+    keyword: str,
+    days: int = 7,
+    top: int = 10,
+    max_scrolls: int = 12,
+) -> list[dict]:
+    """
+    Search XHS notes, filter to posts within `days` days, return top-N by likes.
+    Raises FileNotFoundError if not logged in yet.
+    """
+    if not COOKIES_PATH.exists():
+        raise FileNotFoundError("未找到登录信息，请先运行 `python cli.py login`")
+
+    cookies: list[dict] = json.loads(COOKIES_PATH.read_text())
+    cutoff: date = (datetime.now() - timedelta(days=days)).date()
+
+    all_notes: list[dict] = []
+    seen_ids: set[str] = set()
+
+    qs = urllib.parse.urlencode(
+        # "general" = XHS recommended/popular sort — gives high-liked posts first.
+        # We collect several pages then filter by date client-side.
+        {"keyword": keyword, "type": "51", "sort": "general"}
+    )
+    search_url = f"{XHS_BASE}/search_result?{qs}"
+
+    async with async_playwright() as p:
+        browser: Browser = await p.chromium.launch(headless=True)
+        ctx: BrowserContext = await browser.new_context(
+            user_agent=_UA,
+            viewport={"width": 1280, "height": 900},
+        )
+        await ctx.add_cookies(cookies)
+        page: Page = await ctx.new_page()
+
+        api_queue: asyncio.Queue = asyncio.Queue()
+
+        async def _on_response(resp: Response) -> None:
+            if (
+                "xiaohongshu.com" in resp.url
+                and "search/notes" in resp.url
+                and resp.status == 200
+            ):
+                try:
+                    body = await resp.json()
+                    await api_queue.put(body)
+                except Exception:
+                    pass
+
+        page.on("response", _on_response)
+
+        # Initial load
+        await page.goto(search_url, wait_until="networkidle", timeout=30_000)
+        await asyncio.sleep(1.5)
+
+        while not api_queue.empty():
+            _extract_notes(await api_queue.get(), all_notes, seen_ids)
+
+        # Scroll for more pages
+        for _ in range(max_scrolls):
+            prev = len(all_notes)
+            await page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+            await asyncio.sleep(2.0)
+
+            while not api_queue.empty():
+                _extract_notes(await api_queue.get(), all_notes, seen_ids)
+
+            if len(all_notes) == prev:
+                break  # no new posts — list exhausted
+
+        await browser.close()
+
+    # Client-side date filter → sort by likes → top N
+    def _in_window(n: dict) -> bool:
+        d = n["published_at"]
+        if d == "—":
+            return True  # unknown date: keep it
+        try:
+            return datetime.strptime(d, "%Y-%m-%d").date() >= cutoff
+        except ValueError:
+            return True
+
+    filtered = [n for n in all_notes if _in_window(n)]
+    filtered.sort(key=lambda n: n["likes"], reverse=True)
+    return filtered[:top]

@@ -1,0 +1,16 @@
+# 虚拟环境
+.venv/
+
+# Python 缓存
+__pycache__/
+*.pyc
+*.pyo
+
+# 导出的 HTML 结果文件
+xhs_*.html
+
+# 调试临时脚本
+/tmp/
+
+# macOS
+.DS_Store
