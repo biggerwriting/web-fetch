@@ -725,3 +725,215 @@ async def deep_fetch_notes(
         await ctx.close()
 
     print("\n✅ 深度抓取完成！\n")
+
+
+# ── browse & monitor ──────────────────────────────────────────────────────────
+
+async def _is_logged_in(page: Page) -> bool:
+    """Return True if a logged-in user indicator is visible on the current page."""
+    try:
+        await page.wait_for_selector(
+            ".user-wrapper, [class*='userWrapper'], "
+            ".avatar-wrapper, [class*='avatarWrapper'], "
+            "[class*='loginBtn']",
+            timeout=3_000,
+        )
+        # If loginBtn is present, not logged in
+        login_btn = await page.query_selector("[class*='loginBtn'], .login-btn")
+        return login_btn is None
+    except Exception:
+        return True  # timed out waiting — assume logged in
+
+
+async def _capture_page(
+    page: Page,
+    url: str,
+    keyword: str,
+    captured: set[str],
+    storage_mod,
+) -> None:
+    """
+    If `url` is a XHS note or profile page, extract content and save to DB.
+    `captured` is updated in-place with the note_id / user_id to prevent duplicates.
+    """
+    # Note page: /explore/{note_id}
+    note_m = re.search(r"/explore/([A-Za-z0-9]+)", url)
+    if note_m:
+        note_id = note_m.group(1)
+        if note_id in captured:
+            return
+        captured.add(note_id)
+        print(f"  📄 帖子 {note_id[:16]}…", end="  ", flush=True)
+
+        try:
+            await page.wait_for_load_state("networkidle", timeout=6_000)
+        except Exception:
+            pass
+        await asyncio.sleep(1.5)
+
+        # Title
+        title = ""
+        for sel in ("#detail-title", ".note-content .title", "h1", ".title"):
+            el = await page.query_selector(sel)
+            if el:
+                t = (await el.inner_text()).strip()
+                if t:
+                    title = t
+                    break
+
+        content    = await _extract_note_content(page)
+        image_urls = await _extract_note_images(page)
+        comments   = await _extract_comments(page)
+
+        storage_mod.upsert_note({
+            "note_id":         note_id,
+            "keyword":         keyword,
+            "title":           title or "（无标题）",
+            "content":         content,
+            "image_urls":      image_urls,
+            "cover_url":       image_urls[0] if image_urls else "",
+            "likes":           0,
+            "collects":        0,
+            "comments_count":  len(comments),
+            "published_at":    "",
+            "author_user_id":  "",
+            "author_nickname": "",
+            "author_avatar":   "",
+            "url":             f"{XHS_BASE}/explore/{note_id}",
+            "deep_fetched_at": datetime.now().isoformat(timespec="seconds"),
+        })
+        if comments:
+            storage_mod.save_comments(note_id, comments)
+        print(f"已保存（正文 {len(content)} 字，{len(comments)} 条评论）")
+        return
+
+    # Profile page: /user/profile/{user_id}
+    profile_m = re.search(r"/user/profile/([A-Za-z0-9_]+)", url)
+    if profile_m:
+        user_id = profile_m.group(1)
+        if user_id in captured:
+            return
+        captured.add(user_id)
+        print(f"  👤 用户 {user_id[:16]}…", end="  ", flush=True)
+
+        try:
+            await page.wait_for_load_state("networkidle", timeout=6_000)
+        except Exception:
+            pass
+        await asyncio.sleep(1.5)
+
+        author = await _extract_author_info(page)
+        if not author.get("user_id"):
+            author["user_id"] = user_id
+        storage_mod.save_author(author)
+
+        fans = author.get("fans", -1)
+        fans_label = (
+            f"{fans / 10_000:.1f}万" if fans >= 10_000
+            else ("—" if fans < 0 else str(fans))
+        )
+        print(f"已保存（{author.get('nickname', '—')}，粉丝 {fans_label}）")
+
+
+async def browse_and_monitor(keyword: str, days: int = 7) -> None:
+    """
+    Open a visible browser, search XHS for `keyword`, then stay open.
+    While the browser is open, any note page or user profile the user
+    navigates to is automatically captured and saved to the database.
+    Press Ctrl+C in the terminal to stop monitoring.
+    """
+    import storage as _storage  # local import to avoid circular
+
+    if not BROWSER_PROFILE.exists():
+        raise FileNotFoundError("未找到登录信息，请先运行 `python cli.py login`")
+
+    p = await async_playwright().start()
+    ctx: BrowserContext = await p.chromium.launch_persistent_context(
+        str(BROWSER_PROFILE),
+        headless=False,
+        user_agent=_UA,
+        viewport={"width": 1280, "height": 900},
+        args=["--window-position=20,20"],
+    )
+
+    try:
+        page: Page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+
+        # ── step 1: check / wait for login ───────────────────────────────────
+        await page.goto(XHS_BASE, wait_until="load", timeout=20_000)
+        await _jitter(1.0, 2.0)
+
+        if not await _is_logged_in(page):
+            print("\n⚠️  未检测到登录状态，请在浏览器中完成登录（扫码或账号密码）。")
+            print("   登录成功后，程序自动继续。等待最多 3 分钟…\n")
+            logged = False
+            for _ in range(180):            # poll every second, up to 3 min
+                await asyncio.sleep(1.0)
+                try:
+                    if await _is_logged_in(page):
+                        logged = True
+                        break
+                except Exception:
+                    break
+            if not logged:
+                print("❌ 登录超时，请重试。")
+                return
+            print("✅ 检测到登录成功！\n")
+
+        # ── step 2: search ────────────────────────────────────────────────────
+        print(f"🔍 搜索「{keyword}」近 {days} 天热帖…")
+        qs = urllib.parse.urlencode(
+            {"keyword": keyword, "type": "51", "sort": "general"}
+        )
+        await page.goto(
+            f"{XHS_BASE}/search_result?{qs}",
+            wait_until="networkidle",
+            timeout=30_000,
+        )
+        await _jitter(1.0, 2.0)
+        print("✅ 搜索完成！浏览器保持打开，你可以自由浏览。\n")
+
+        # ── step 3: monitor ───────────────────────────────────────────────────
+        print("👁  监控已启动（帖子页 / 用户主页 → 自动入库）")
+        print("   按 Ctrl+C 停止\n")
+
+        captured: set[str] = set()
+        last_url: str = page.url
+
+        # Also handle new tabs opened by the browser
+        async def on_new_page(new_page: Page) -> None:
+            await asyncio.sleep(3.0)
+            try:
+                await _capture_page(new_page, new_page.url, keyword, captured, _storage)
+            except Exception:
+                pass
+
+        ctx.on("page", on_new_page)
+
+        while True:
+            await asyncio.sleep(1.5)
+            try:
+                current_url = page.url
+            except Exception:
+                break  # browser was closed by user
+
+            if current_url != last_url:
+                last_url = current_url
+                try:
+                    await _capture_page(page, current_url, keyword, captured, _storage)
+                except Exception as exc:
+                    print(f"  ⚠️  捕获失败：{exc}")
+
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        pass
+    finally:
+        captured_count = 0
+        try:
+            # count entries added (best-effort)
+            captured_count = sum(
+                1 for v in locals().get("captured", set())
+                if v  # non-empty strings
+            )
+        except Exception:
+            pass
+        print(f"\n✅ 监控已停止。浏览器保持打开，用完后手动关闭即可。\n")

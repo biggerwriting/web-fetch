@@ -66,6 +66,7 @@ def help_cmd() -> None:
         ("search",  "搜索关键词，找热门帖子",                 "--days 30  --top 20  --html  --viral"),
         ("view",    "生成可排序/搜索的 HTML 数据表",          "--out 路径  --no-open"),
         ("export",  "导出卡片式 HTML（带封面图）",             "--out 路径  --no-open"),
+        ("browse",  "开浏览器搜索，监控访问页面自动入库",        "--days 7"),
         ("history", "对比某关键词的历史搜索趋势",              "--limit 10"),
         ("keywords","列出所有搜过的关键词和次数",              "（无参数）"),
         ("help",    "显示本帮助",                            "（无参数）"),
@@ -83,6 +84,7 @@ def help_cmd() -> None:
     console.print("  python cli.py search \"写作\" --days 30          [dim]# 搜索[/dim]")
     console.print("  python cli.py view   \"写作\"                     [dim]# 表格查看[/dim]")
     console.print("  python cli.py search \"写作\" --days 30 --viral   [dim]# 补抓粉丝数[/dim]")
+    console.print("  python cli.py browse \"写作\"                     [dim]# 边浏览边自动入库[/dim]")
     console.print()
     console.print("[dim]数据存储：~/.xhs/profile/（登录态）  ~/.xhs/history.db（历史）[/dim]")
     console.print()
@@ -274,6 +276,29 @@ def history(
     """查看某关键词的历史搜索记录（可用于热度趋势对比）。"""
     records = storage.load(keyword, limit=limit)
     display.show_history(records, keyword)
+
+
+@app.command()
+def browse(
+    keyword: str = typer.Argument(..., help="搜索关键词"),
+    days: int = typer.Option(
+        7, "--days", "-d",
+        help="搜索近 N 天内的热帖",
+        min=1, max=90,
+    ),
+) -> None:
+    """
+    打开浏览器搜索，浏览器保持打开；
+    你访问的帖子页 / 用户主页自动保存到本地数据库。
+    按 Ctrl+C 停止监控。
+    """
+    try:
+        asyncio.run(scraper.browse_and_monitor(keyword, days=days))
+    except FileNotFoundError as exc:
+        err_console.print(f"\n[bold red]错误：[/bold red]{exc}\n")
+        raise typer.Exit(code=1)
+    except KeyboardInterrupt:
+        console.print("\n[dim]已停止[/dim]\n")
 
 
 serve_app = typer.Typer(help="本地 Web 服务管理")
