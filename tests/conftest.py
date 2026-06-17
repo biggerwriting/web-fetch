@@ -10,21 +10,6 @@ import pytest
 import storage
 
 
-def pytest_collection_finish(session):
-    """After all modules are collected, restore storage.DB_PATH.
-
-    Problem: both test_storage_deep.py and test_web_api.py patch
-    storage.DB_PATH at module-import (collection) time. Since
-    test_web_api.py is collected last (alphabetical order), its
-    DB_PATH wins. When test_storage_deep.py's tests then run they
-    write to test_web_api.py's database and corrupt it.
-
-    Fix: record the final DB_PATH set by test_web_api (the "owner")
-    and give each module its own snapshot via a per-file fixture.
-    """
-    pass
-
-
 # Per-test-module DB_PATH isolation.
 # Each test module records its intended DB_PATH in this registry
 # (keyed by module name) so the fixture can restore it.

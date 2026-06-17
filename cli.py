@@ -12,6 +12,7 @@ Usage:
 import asyncio
 import os
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -288,14 +289,22 @@ def serve_start(
 ) -> None:
     """后台启动本地 Web 服务（http://localhost:<port>）。"""
     if _PID_FILE.exists():
-        pid = int(_PID_FILE.read_text().strip())
+        parts = _PID_FILE.read_text().strip().split()
+        running_port = int(parts[0]) if len(parts) == 2 else port
+        running_pid  = int(parts[-1])
         try:
-            os.kill(pid, 0)
-            console.print(
-                f"[yellow]服务已在运行中（PID {pid}），"
-                f"访问 http://localhost:{port}[/yellow]\n"
-            )
-            return
+            os.kill(running_pid, 0)
+            # Verify it's actually our web server (not a PID-reused unrelated process)
+            try:
+                with socket.create_connection(("127.0.0.1", running_port), timeout=1):
+                    pass
+                console.print(
+                    f"[yellow]服务已在运行中（PID {running_pid}），"
+                    f"访问 http://localhost:{running_port}[/yellow]\n"
+                )
+                return
+            except OSError:
+                _PID_FILE.unlink(missing_ok=True)
         except OSError:
             _PID_FILE.unlink(missing_ok=True)
 
@@ -313,7 +322,7 @@ def serve_start(
         cwd=str(web_dir),
     )
     _PID_FILE.parent.mkdir(parents=True, exist_ok=True)
-    _PID_FILE.write_text(str(proc.pid))
+    _PID_FILE.write_text(f"{port} {proc.pid}")
 
     console.print(f"[green]✅ Web 服务启动中…[/green]")
     time.sleep(1.5)
@@ -333,7 +342,8 @@ def serve_stop() -> None:
     if not _PID_FILE.exists():
         console.print("[yellow]没有运行中的 Web 服务。[/yellow]\n")
         return
-    pid = int(_PID_FILE.read_text().strip())
+    parts = _PID_FILE.read_text().strip().split()
+    pid = int(parts[-1])  # last element is always pid
     try:
         os.kill(pid, signal.SIGTERM)
         _PID_FILE.unlink(missing_ok=True)

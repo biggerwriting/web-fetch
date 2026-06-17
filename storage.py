@@ -203,19 +203,19 @@ def upsert_note(note: dict) -> None:
                 """,
                 (
                     note_id,
-                    note.get("keyword", ""),
-                    note.get("title", ""),
+                    note.get("keyword", "") or "",
+                    note.get("title", "") or "",
                     note.get("content", "") or "",
-                    json.dumps(note.get("image_urls", []), ensure_ascii=False),
-                    note.get("cover_url", ""),
-                    note.get("likes", 0),
-                    note.get("collects", 0),
-                    note.get("comments_count", 0),
-                    note.get("published_at", ""),
-                    note.get("author_user_id", ""),
-                    note.get("author_nickname", ""),
-                    note.get("author_avatar", ""),
-                    note.get("url", ""),
+                    json.dumps(note.get("image_urls", []) or [], ensure_ascii=False),
+                    note.get("cover_url", "") or "",
+                    note.get("likes", 0) or 0,
+                    note.get("collects", 0) or 0,
+                    note.get("comments_count", 0) or 0,
+                    note.get("published_at", "") or "",
+                    note.get("author_user_id", "") or "",
+                    note.get("author_nickname", "") or "",
+                    note.get("author_avatar", "") or "",
+                    note.get("url", "") or "",
                     note.get("deep_fetched_at"),
                 ),
             )
@@ -372,6 +372,11 @@ def get_note_detail(note_id: str) -> dict:
             return {}
 
         note = dict(note_row)
+        if note.get("image_urls"):
+            try:
+                note["image_urls"] = json.loads(note["image_urls"])
+            except (json.JSONDecodeError, TypeError):
+                note["image_urls"] = []
 
         author_row = (
             conn.execute(

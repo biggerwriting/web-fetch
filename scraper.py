@@ -562,7 +562,7 @@ async def _extract_author_info(page: Page) -> dict:
     )
 
     url = raw.get("profile_url", "")
-    uid_match = re.search(r"/user/profile/([a-f0-9]+)", url)
+    uid_match = re.search(r"/user/profile/([A-Za-z0-9_]+)", url)
     user_id = uid_match.group(1) if uid_match else ""
 
     return {
@@ -603,6 +603,11 @@ async def _deep_fetch_one(page: Page, note: dict) -> dict | None:
     image_urls = await _extract_note_images(page)
     comments   = await _extract_comments(page)
 
+    # Detect soft-block / captcha: no content AND no comments → likely risk-control page
+    if not content and not comments:
+        print("    ⚠️  正文和评论均为空，可能遭遇风控页面，跳过标记")
+        return None
+
     note_id = note.get("id") or note.get("note_id", "")
     enriched_note = {
         "note_id":         note_id,
@@ -624,15 +629,18 @@ async def _deep_fetch_one(page: Page, note: dict) -> dict | None:
 
     # Navigate to author page
     author = None
-    navigated = await _navigate_to_author(page)
-    if navigated:
-        await _jitter(2.0, 3.5)
-        author = await _extract_author_info(page)
-        # Backfill user_id if not detected
-        if not author["user_id"] and note.get("author_user_id"):
-            author["user_id"] = note["author_user_id"]
-        if not author["nickname"] and note.get("author"):
-            author["nickname"] = note["author"]
+    try:
+        navigated = await _navigate_to_author(page)
+        if navigated:
+            await _jitter(2.0, 3.5)
+            author = await _extract_author_info(page)
+            # Backfill user_id if not detected
+            if not author["user_id"] and note.get("author_user_id"):
+                author["user_id"] = note["author_user_id"]
+            if not author["nickname"] and note.get("author"):
+                author["nickname"] = note["author"]
+    except Exception as exc:
+        print(f"    ⚠️  作者主页抓取失败（{exc}），保存已获取的正文和评论")
 
     return {"note": enriched_note, "author": author, "comments": comments}
 
