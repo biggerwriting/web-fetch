@@ -422,6 +422,28 @@ def get_notes_for_web(keyword: str) -> list[dict]:
                 "source":         "browse",
             }
 
+    # Enrich with fans count and viral_score from authors table
+    author_ids = list({
+        n["author_user_id"] for n in result_map.values()
+        if n.get("author_user_id")
+    })
+    fans_map: dict[str, int] = {}
+    if author_ids:
+        with _connect() as conn:
+            ph = ",".join("?" * len(author_ids))
+            fans_map = {
+                r["user_id"]: r["fans"]
+                for r in conn.execute(
+                    f"SELECT user_id, fans FROM authors WHERE user_id IN ({ph})",
+                    author_ids,
+                ).fetchall()
+            }
+    for note in result_map.values():
+        fans = fans_map.get(note.get("author_user_id", ""), -1)
+        note["fans"] = fans
+        total = (note.get("likes") or 0) + (note.get("collects") or 0) + (note.get("comments_count") or 0)
+        note["viral_score"] = round(total / fans) if fans > 0 else 0
+
     # Sort: search-sourced first (have likes/cover), then browse-only by capture time
     return sorted(
         result_map.values(),

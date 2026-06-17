@@ -853,14 +853,15 @@ async def _on_feed(response, keyword: str, storage_mod) -> None:
         author_nick    = user.get("nickname") or user.get("nick_name") or ""
         author_avatar  = user.get("avatar") or user.get("images") or ""
 
-        # Published date (unix timestamp in seconds)
+        # Published date — XHS timestamps are milliseconds (13 digits)
         create_time = card.get("time") or card.get("create_time") or 0
         published_at = ""
         if create_time:
             try:
-                published_at = datetime.fromtimestamp(
-                    int(create_time)
-                ).strftime("%Y-%m-%d")
+                ts = int(create_time)
+                if ts > 1_000_000_000_000:  # ms → s
+                    ts //= 1000
+                published_at = datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
             except Exception:
                 pass
         if not published_at:
@@ -917,33 +918,46 @@ async def _on_comment_page(response, storage_mod) -> None:
     if not comments_raw:
         return
 
-    comments: list[dict] = []
-    for c in comments_raw:
-        user_info   = c.get("user_info") or {}
-        create_time = c.get("create_time") or 0
+    def _parse_comment(raw: dict, prefix: str = "") -> dict | None:
+        """Convert one raw comment/reply dict to our schema. Returns None if empty."""
+        user_info   = raw.get("user_info") or {}
+        create_time = raw.get("create_time") or 0
         try:
-            # XHS timestamps are in milliseconds
-            created_at = datetime.fromtimestamp(
-                int(create_time) / 1000
-            ).strftime("%Y-%m-%d %H:%M")
+            ts = int(create_time)
+            if ts > 1_000_000_000_000:
+                ts //= 1000
+            created_at = datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
         except Exception:
             created_at = str(create_time)
 
-        content = c.get("content") or ""
+        content = raw.get("content") or ""
         if not content:
-            continue
-
-        comments.append({
+            return None
+        return {
             "author_name":   user_info.get("nickname") or user_info.get("nick_name") or "",
             "author_avatar": user_info.get("image") or user_info.get("avatar") or "",
-            "content":       content,
-            "likes":         _parse_count(c.get("like_count") or 0),
+            "content":       f"{prefix}{content}",
+            "likes":         _parse_count(raw.get("like_count") or 0),
             "created_at":    created_at,
-        })
+        }
+
+    comments: list[dict] = []
+    for c in comments_raw:
+        top = _parse_comment(c)
+        if top:
+            comments.append(top)
+        # Sub-comments (replies) — prefix with "↳ " to mark as replies
+        for sub in (c.get("sub_comments") or []):
+            reply = _parse_comment(sub, prefix="↳ ")
+            if reply:
+                comments.append(reply)
 
     if comments:
         storage_mod.save_comments(note_id, comments)
-        print(f"  💬 帖子 {note_id[:16]}…  {len(comments)} 条评论已保存")
+        top_count = sum(1 for c in comments if not c["content"].startswith("↳ "))
+        sub_count = len(comments) - top_count
+        detail = f"{top_count} 条" + (f" + {sub_count} 条回复" if sub_count else "")
+        print(f"  💬 帖子 {note_id[:16]}…  {detail}已保存")
 
 
 async def _capture_page(
