@@ -61,14 +61,22 @@ def search(
         False, "--html",
         help="搜索完成后自动导出 HTML 并在浏览器中打开",
     ),
+    viral: bool = typer.Option(
+        False, "--viral",
+        help="低粉爆款模式：额外抓取作者粉丝数，按爆款系数排序（较慢）",
+    ),
+    fans_max: int = typer.Option(
+        50000, "--fans-max",
+        help="低粉爆款模式：粉丝数低于此值才标记为爆款（默认 5 万）",
+    ),
 ) -> None:
-    """搜索近 N 天内点赞最多的小红书帖子。"""
+    """搜索近 N 天内点赞最多的小红书帖子。加 --viral 可找低粉爆款。"""
     with Progress(
         SpinnerColumn(),
         TextColumn("[progress.description]{task.description}"),
         transient=True,
     ) as progress:
-        progress.add_task(
+        task = progress.add_task(
             f"正在搜索「{keyword}」（近{days}天，取前{top}条）…",
             total=None,
         )
@@ -84,14 +92,21 @@ def search(
             )
             raise typer.Exit(code=1)
 
-    display.show_results(notes, keyword, days)
+        if viral and notes:
+            progress.update(task, description=f"正在抓取 {len({n['author_user_id'] for n in notes if n.get('author_user_id')})} 位作者的粉丝数…")
+            cookies = __import__('json').loads(scraper.COOKIES_PATH.read_text())
+            asyncio.run(scraper.enrich_with_viral_data(notes, cookies, max_fans_threshold=fans_max))
+            # Re-sort by viral_score when in viral mode
+            notes.sort(key=lambda n: n.get("viral_score", 0), reverse=True)
+
+    display.show_results(notes, keyword, days, viral_mode=viral)
 
     if save and notes:
         storage.save(keyword, days, top, notes)
         console.print("[dim]💾 结果已保存到本地历史[/dim]\n")
 
     if html and notes:
-        path = display.export_html(notes, keyword, days)
+        path = display.export_html(notes, keyword, days, viral_mode=viral)
         console.print(f"[green]✅ HTML 已导出：[/green][dim]{path}[/dim]\n")
 
 
@@ -117,10 +132,12 @@ def export(
 
     notes = records[0]["notes"]
     days  = records[0]["days"]
+    viral_mode = any(n.get("viral_score") is not None for n in notes)
     path = display.export_html(
         notes, keyword, days,
         out_path=out,
         open_browser=not no_open,
+        viral_mode=viral_mode,
     )
     console.print(f"[green]✅ 已导出 {len(notes)} 条结果：[/green][dim]{path}[/dim]\n")
 

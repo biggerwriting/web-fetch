@@ -125,8 +125,9 @@ def _extract_notes(
 
         # Author
         user: dict = card.get("user") or {}
-        author        = user.get("nickname") or user.get("nick_name") or "—"
-        author_avatar = user.get("avatar") or ""
+        author          = user.get("nickname") or user.get("nick_name") or "—"
+        author_avatar   = user.get("avatar") or ""
+        author_user_id  = user.get("user_id") or ""
 
         # Date from corner_tag_info
         pub_date_str = _parse_publish_date(card.get("corner_tag_info") or [])
@@ -139,13 +140,100 @@ def _extract_notes(
                 "likes":         likes,
                 "collects":      collects,
                 "comments":      comments,
-                "author":        author,
-                "author_avatar": author_avatar,
-                "cover_url":     cover_url,
+                "author":          author,
+                "author_user_id":  author_user_id,
+                "author_avatar":   author_avatar,
+                "cover_url":       cover_url,
                 "image_urls":    image_urls,
                 "type":          card.get("type", "normal"),
                 "url":           f"{XHS_BASE}/explore/{note_id}",
             }
+        )
+
+
+# ── viral helpers ────────────────────────────────────────────────────────────
+
+async def _fetch_fan_count(page: Page, user_id: str) -> int:
+    """
+    Visit a user profile page and extract follower count from DOM.
+    XHS renders the stats panel as: <count> 关注 <count> 粉丝 <count> 获赞与收藏
+    Returns -1 if count cannot be determined.
+    """
+    try:
+        await page.goto(
+            f"{XHS_BASE}/user/profile/{user_id}",
+            wait_until="networkidle",
+            timeout=15_000,
+        )
+        await asyncio.sleep(0.8)
+
+        # Walk DOM: find the element whose text is exactly "粉丝",
+        # then grab its previous sibling's text (which is the count).
+        count_text = await page.evaluate("""() => {
+            for (const el of document.querySelectorAll('*')) {
+                if (el.children.length === 0
+                    && el.innerText
+                    && el.innerText.trim() === '粉丝') {
+                    const prev = el.previousElementSibling;
+                    if (prev) return prev.innerText.trim();
+                }
+            }
+            return null;
+        }""")
+
+        return _parse_count(count_text) if count_text else -1
+    except Exception:
+        return -1
+
+
+async def enrich_with_viral_data(
+    notes: list[dict],
+    cookies: list[dict],
+    max_fans_threshold: int = 50_000,
+) -> None:
+    """
+    Fetch follower counts for each unique author and add to notes (in-place).
+    Also computes:
+      viral_score  = (likes + collects + comments) / max(fans, 1)
+      is_viral     = fans < threshold AND viral_score > 1.0
+    """
+    # Collect unique user IDs (skip empty ones)
+    user_ids = list({
+        n["author_user_id"]
+        for n in notes
+        if n.get("author_user_id")
+    })
+    if not user_ids:
+        return
+
+    fan_cache: dict[str, int] = {}
+
+    async with async_playwright() as p:
+        browser: Browser = await p.chromium.launch(headless=True)
+        ctx: BrowserContext = await browser.new_context(
+            user_agent=_UA,
+            viewport={"width": 1280, "height": 900},
+        )
+        await ctx.add_cookies(cookies)
+        page: Page = await ctx.new_page()
+
+        for uid in user_ids:
+            fans = await _fetch_fan_count(page, uid)
+            fan_cache[uid] = fans
+            await asyncio.sleep(0.6)   # polite pacing
+
+        await browser.close()
+
+    # Enrich each note
+    for note in notes:
+        uid   = note.get("author_user_id", "")
+        fans  = fan_cache.get(uid, -1)
+        total = note["likes"] + note.get("collects", 0) + note.get("comments", 0)
+
+        note["fans"]        = fans
+        note["viral_score"] = round(total / max(fans, 1), 4) if fans > 0 else 0.0
+        note["is_viral"]    = (
+            0 < fans < max_fans_threshold and note["viral_score"] > 1.0
         )
 
 
