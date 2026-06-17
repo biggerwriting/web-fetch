@@ -729,6 +729,13 @@ async def deep_fetch_notes(
 
 # ── browse & monitor ──────────────────────────────────────────────────────────
 
+def _fmt_count(n: int) -> str:
+    """Format an integer for display: 12345 → '1.2万'."""
+    if n >= 10_000:
+        return f"{n / 10_000:.1f}万"
+    return str(n)
+
+
 async def _is_logged_in(page: Page) -> bool:
     """Return True if a logged-in user indicator is visible on the current page."""
     try:
@@ -738,11 +745,205 @@ async def _is_logged_in(page: Page) -> bool:
             "[class*='loginBtn']",
             timeout=3_000,
         )
-        # If loginBtn is present, not logged in
         login_btn = await page.query_selector("[class*='loginBtn'], .login-btn")
         return login_btn is None
     except Exception:
         return True  # timed out waiting — assume logged in
+
+
+# ── XHR response handlers ─────────────────────────────────────────────────────
+
+async def _on_hover_card(response, storage_mod) -> None:
+    """
+    edith.xiaohongshu.com/api/sns/web/v1/user/hover_card
+    Fires when user hovers over an author avatar — contains full profile data.
+    """
+    url = response.url
+    m = re.search(r"target_user_id=([A-Za-z0-9]+)", url)
+    if not m:
+        return
+    user_id = m.group(1)
+
+    try:
+        body = await response.json()
+    except Exception:
+        return
+
+    data    = body.get("data") or {}
+    basic   = data.get("basic_info") or {}
+    interact = data.get("interact_info") or {}
+
+    nickname = basic.get("nickname", "")
+    if not nickname:
+        return
+
+    storage_mod.save_author({
+        "user_id":       user_id,
+        "nickname":      nickname,
+        "avatar_url":    basic.get("images", ""),
+        "bio":           basic.get("desc", ""),
+        "fans":          _parse_count(interact.get("fans", "0")),
+        "following":     _parse_count(interact.get("follows", "0")),
+        "likes_received":_parse_count(interact.get("interaction", "0")),
+        "recent_notes":  [],
+        "fetched_at":    datetime.now().isoformat(timespec="seconds"),
+    })
+    print(
+        f"  👤 @{nickname}"
+        f"  粉丝 {interact.get('fans', '—')}"
+        f"  获赞 {interact.get('interaction', '—')}"
+        f"  已保存"
+    )
+
+
+async def _on_feed(response, keyword: str, storage_mod) -> None:
+    """
+    edith.xiaohongshu.com/api/sns/web/v1/feed  (or v2)
+    Fires when a note detail page loads — contains full content + interact_info.
+    """
+    try:
+        body = await response.json()
+    except Exception:
+        return
+
+    data  = body.get("data") or {}
+    items = data.get("items") or []
+    if not items:
+        return
+
+    saved = 0
+    for item in items:
+        card    = item.get("note_card") or item
+        note_id = str(card.get("note_id") or item.get("id") or "")
+        if not note_id:
+            continue
+
+        # Full description / body text
+        content = card.get("desc") or ""
+
+        # Images
+        image_urls: list[str] = []
+        for img in (card.get("image_list") or []):
+            url = ""
+            for info in (img.get("info_list") or []):
+                if info.get("image_scene") == "WB_DFT":
+                    url = info.get("url", "")
+                    break
+            if not url:
+                url = img.get("url_default") or img.get("url") or ""
+            if url:
+                image_urls.append(url)
+
+        # Cover
+        cover_raw = card.get("cover") or {}
+        cover_url = (
+            cover_raw.get("url_default") or cover_raw.get("url_pre")
+            or (image_urls[0] if image_urls else "")
+        )
+
+        # Interaction counts
+        interact = card.get("interact_info") or {}
+        likes         = _parse_count(interact.get("liked_count", 0))
+        collects      = _parse_count(interact.get("collected_count", 0))
+        comments_cnt  = _parse_count(interact.get("comment_count", 0))
+
+        # Author
+        user           = card.get("user") or {}
+        author_user_id = user.get("user_id") or ""
+        author_nick    = user.get("nickname") or user.get("nick_name") or ""
+        author_avatar  = user.get("avatar") or user.get("images") or ""
+
+        # Published date (unix timestamp in seconds)
+        create_time = card.get("time") or card.get("create_time") or 0
+        published_at = ""
+        if create_time:
+            try:
+                published_at = datetime.fromtimestamp(
+                    int(create_time)
+                ).strftime("%Y-%m-%d")
+            except Exception:
+                pass
+        if not published_at:
+            published_at = _parse_publish_date(card.get("corner_tag_info") or [])
+
+        title = card.get("display_title") or card.get("title") or ""
+
+        storage_mod.upsert_note({
+            "note_id":         note_id,
+            "keyword":         keyword,
+            "title":           title or "（无标题）",
+            "content":         content,
+            "image_urls":      image_urls,
+            "cover_url":       cover_url,
+            "likes":           likes,
+            "collects":        collects,
+            "comments_count":  comments_cnt,
+            "published_at":    published_at,
+            "author_user_id":  author_user_id,
+            "author_nickname": author_nick,
+            "author_avatar":   author_avatar,
+            "url":             f"{XHS_BASE}/explore/{note_id}",
+            "deep_fetched_at": datetime.now().isoformat(timespec="seconds"),
+        })
+        label = (title or content)[:28] or note_id
+        print(
+            f"  📄 {label}"
+            f"  ❤️{_fmt_count(likes)} ⭐{_fmt_count(collects)} 💬{_fmt_count(comments_cnt)}"
+            f"  已保存"
+        )
+        saved += 1
+
+    return saved
+
+
+async def _on_comment_page(response, storage_mod) -> None:
+    """
+    edith.xiaohongshu.com/api/sns/web/v2/comment/page
+    Fires when comment section of a note is loaded.
+    """
+    url = response.url
+    m = re.search(r"note_id=([A-Za-z0-9]+)", url)
+    if not m:
+        return
+    note_id = m.group(1)
+
+    try:
+        body = await response.json()
+    except Exception:
+        return
+
+    data         = body.get("data") or {}
+    comments_raw = data.get("comments") or []
+    if not comments_raw:
+        return
+
+    comments: list[dict] = []
+    for c in comments_raw:
+        user_info   = c.get("user_info") or {}
+        create_time = c.get("create_time") or 0
+        try:
+            # XHS timestamps are in milliseconds
+            created_at = datetime.fromtimestamp(
+                int(create_time) / 1000
+            ).strftime("%Y-%m-%d %H:%M")
+        except Exception:
+            created_at = str(create_time)
+
+        content = c.get("content") or ""
+        if not content:
+            continue
+
+        comments.append({
+            "author_name":   user_info.get("nickname") or user_info.get("nick_name") or "",
+            "author_avatar": user_info.get("image") or user_info.get("avatar") or "",
+            "content":       content,
+            "likes":         _parse_count(c.get("like_count") or 0),
+            "created_at":    created_at,
+        })
+
+    if comments:
+        storage_mod.save_comments(note_id, comments)
+        print(f"  💬 帖子 {note_id[:16]}…  {len(comments)} 条评论已保存")
 
 
 async def _capture_page(
@@ -856,6 +1057,8 @@ async def browse_and_monitor(keyword: str, days: int = 7) -> None:
         args=["--window-position=20,20"],
     )
 
+    stats = {"notes": 0, "authors": 0, "comments": 0}
+
     try:
         page: Page = ctx.pages[0] if ctx.pages else await ctx.new_page()
 
@@ -893,47 +1096,55 @@ async def browse_and_monitor(keyword: str, days: int = 7) -> None:
         await _jitter(1.0, 2.0)
         print("✅ 搜索完成！浏览器保持打开，你可以自由浏览。\n")
 
-        # ── step 3: monitor ───────────────────────────────────────────────────
-        print("👁  监控已启动（帖子页 / 用户主页 → 自动入库）")
+        # ── step 3: XHR interception ─────────────────────────────────────────
+        print("👁  XHR 监控已启动")
+        print("   浏览帖子 → 自动捕获正文 + 评论 + 作者信息")
         print("   按 Ctrl+C 停止\n")
 
-        captured: set[str] = set()
-        last_url: str = page.url
-
-        # Also handle new tabs opened by the browser
-        async def on_new_page(new_page: Page) -> None:
-            await asyncio.sleep(3.0)
+        async def on_response(resp) -> None:
+            if resp.status != 200:
+                return
+            url = resp.url
+            if "edith.xiaohongshu.com" not in url:
+                return
             try:
-                await _capture_page(new_page, new_page.url, keyword, captured, _storage)
+                if "hover_card" in url:
+                    await _on_hover_card(resp, _storage)
+                    stats["authors"] += 1
+                elif "/api/sns/web/v1/feed" in url or "/api/sns/web/v2/feed" in url:
+                    n = await _on_feed(resp, keyword, _storage)
+                    stats["notes"] += n or 0
+                elif "comment/page" in url:
+                    await _on_comment_page(resp, _storage)
+                    stats["comments"] += 1
             except Exception:
-                pass
+                pass  # never interrupt the user's browsing
+
+        # Register on the current page
+        page.on("response", on_response)
+
+        # Also wire up any new tab the user opens
+        async def on_new_page(new_page: Page) -> None:
+            new_page.on("response", on_response)
 
         ctx.on("page", on_new_page)
 
+        # Keep alive until browser is closed or Ctrl+C
         while True:
-            await asyncio.sleep(1.5)
+            await asyncio.sleep(2.0)
             try:
-                current_url = page.url
+                if not ctx.pages:
+                    break
             except Exception:
-                break  # browser was closed by user
-
-            if current_url != last_url:
-                last_url = current_url
-                try:
-                    await _capture_page(page, current_url, keyword, captured, _storage)
-                except Exception as exc:
-                    print(f"  ⚠️  捕获失败：{exc}")
+                break
 
     except (KeyboardInterrupt, asyncio.CancelledError):
         pass
     finally:
-        captured_count = 0
-        try:
-            # count entries added (best-effort)
-            captured_count = sum(
-                1 for v in locals().get("captured", set())
-                if v  # non-empty strings
-            )
-        except Exception:
-            pass
-        print(f"\n✅ 监控已停止。浏览器保持打开，用完后手动关闭即可。\n")
+        print(
+            f"\n✅ 监控已停止"
+            f"（帖子 {stats.get('notes', 0)}，"
+            f"用户 {stats.get('authors', 0)}，"
+            f"评论批次 {stats.get('comments', 0)}）"
+            "\n   浏览器保持打开，用完后手动关闭即可。\n"
+        )
