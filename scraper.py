@@ -388,3 +388,332 @@ async def search(
     filtered = [n for n in all_notes if _in_window(n)]
     filtered.sort(key=lambda n: n["likes"], reverse=True)
     return filtered[:top]
+
+
+# ── deep fetch ────────────────────────────────────────────────────────────────
+
+async def _extract_note_content(page: Page) -> str:
+    """Extract full text body from a note detail page."""
+    # Try to click "全文" expand button
+    try:
+        for sel in (".expand", "#detail-desc .expand", "[class*='expand']"):
+            btn = await page.query_selector(sel)
+            if btn:
+                await btn.click()
+                await asyncio.sleep(0.8)
+                break
+    except Exception:
+        pass
+
+    for sel in ("#detail-desc", ".note-content .desc", ".desc", ".content .desc"):
+        el = await page.query_selector(sel)
+        if el:
+            text = (await el.inner_text()).strip()
+            if text:
+                return text
+    return ""
+
+
+async def _extract_note_images(page: Page) -> list[str]:
+    """Extract all image URLs from note page (filters avatars/icons)."""
+    return await page.evaluate(
+        """() => {
+            const seen = new Set();
+            const result = [];
+            const imgs = document.querySelectorAll(
+                '.swiper-slide img, .carousel img, .note-slider img, .media-container img'
+            );
+            imgs.forEach(img => {
+                const src = img.src || img.dataset.src || '';
+                if (src && !seen.has(src)
+                    && !src.includes('avatar')
+                    && !src.includes('icon')
+                    && (src.startsWith('http'))) {
+                    seen.add(src);
+                    result.push(src);
+                }
+            });
+            return result;
+        }"""
+    )
+
+
+async def _extract_comments(page: Page, max_comments: int = 15) -> list[dict]:
+    """Scroll into comments section and extract top comments."""
+    await page.evaluate("window.scrollBy(0, window.innerHeight * 2)")
+    await asyncio.sleep(1.5)
+
+    return await page.evaluate(
+        f"""() => {{
+            const results = [];
+            const items = document.querySelectorAll(
+                '.comment-item, [class*="commentItem"], [class*="comment-item"]'
+            );
+            for (let i = 0; i < Math.min(items.length, {max_comments}); i++) {{
+                const item = items[i];
+                const authorEl = item.querySelector(
+                    '.author-name, .nickname, [class*="nickname"], [class*="authorName"]'
+                );
+                const contentEl = item.querySelector(
+                    '.content, .comment-content, [class*="content"]'
+                );
+                const likesEl = item.querySelector(
+                    '.count, .like-count, [class*="count"]'
+                );
+                const timeEl = item.querySelector(
+                    '.date, .time, [class*="date"], [class*="time"]'
+                );
+                const content = contentEl ? contentEl.innerText.trim() : '';
+                if (content) {{
+                    results.push({{
+                        author_name:  authorEl  ? authorEl.innerText.trim()  : '',
+                        author_avatar: '',
+                        content:      content,
+                        likes:        parseInt(
+                            (likesEl ? likesEl.innerText.trim() : '0')
+                                .replace(/[^0-9]/g, '') || '0'
+                        ) || 0,
+                        created_at:   timeEl ? timeEl.innerText.trim() : '',
+                    }});
+                }}
+            }}
+            return results;
+        }}"""
+    )
+
+
+async def _navigate_to_author(page: Page) -> bool:
+    """Click the author avatar/name to navigate to their profile page."""
+    for sel in (
+        ".author-wrapper .name",
+        ".note-user .nickname",
+        ".user-info .name",
+        "[class*='author'] [class*='nickname']",
+        "[class*='author'] [class*='name']",
+    ):
+        try:
+            el = await page.query_selector(sel)
+            if el:
+                await el.click()
+                await page.wait_for_load_state("networkidle", timeout=15_000)
+                return True
+        except Exception:
+            continue
+    return False
+
+
+async def _extract_author_info(page: Page) -> dict:
+    """Extract author profile data from their profile page."""
+    await asyncio.sleep(1.5)
+
+    raw = await page.evaluate(
+        """() => {
+            function findCountNear(label) {
+                for (const el of document.querySelectorAll('*')) {
+                    if (el.children.length === 0
+                            && (el.innerText || '').trim() === label) {
+                        const prev = el.previousElementSibling;
+                        if (prev) return prev.innerText.trim();
+                        const par = el.parentElement;
+                        if (par && par.previousElementSibling)
+                            return par.previousElementSibling.innerText.trim();
+                    }
+                }
+                return '0';
+            }
+            const nameEl    = document.querySelector(
+                '.user-nickname, .nickname, [class*="nickname"]'
+            );
+            const bioEl     = document.querySelector(
+                '.user-desc, .bio, [class*="desc"]'
+            );
+            const avatarEl  = document.querySelector(
+                '.avatar img, .user-avatar img, [class*="avatar"] img'
+            );
+            const noteItems = document.querySelectorAll(
+                '.note-item, [class*="noteItem"], [class*="note-item"]'
+            );
+            const recentNotes = [];
+            for (let i = 0; i < Math.min(noteItems.length, 12); i++) {
+                const item     = noteItems[i];
+                const titleEl  = item.querySelector('.title, [class*="title"]');
+                const coverEl  = item.querySelector('img');
+                const likeEl   = item.querySelector('.count, [class*="count"]');
+                recentNotes.push({
+                    title:     titleEl ? titleEl.innerText.trim() : '',
+                    cover_url: coverEl ? (coverEl.src || coverEl.dataset.src || '') : '',
+                    likes:     parseInt(
+                        (likeEl ? likeEl.innerText.trim() : '0')
+                            .replace(/[^0-9]/g, '') || '0'
+                    ) || 0,
+                });
+            }
+            return {
+                nickname:       nameEl   ? nameEl.innerText.trim()   : '',
+                bio:            bioEl    ? bioEl.innerText.trim()     : '',
+                avatar_url:     avatarEl ? avatarEl.src               : '',
+                fans_raw:       findCountNear('粉丝'),
+                following_raw:  findCountNear('关注'),
+                likes_raw:      findCountNear('获赞与收藏'),
+                recent_notes:   recentNotes,
+                profile_url:    window.location.href,
+            };
+        }"""
+    )
+
+    url = raw.get("profile_url", "")
+    uid_match = re.search(r"/user/profile/([a-f0-9]+)", url)
+    user_id = uid_match.group(1) if uid_match else ""
+
+    return {
+        "user_id": user_id,
+        "nickname": raw.get("nickname", ""),
+        "bio": raw.get("bio", ""),
+        "avatar_url": raw.get("avatar_url", ""),
+        "fans": _parse_count(raw.get("fans_raw", "0")),
+        "following": _parse_count(raw.get("following_raw", "0")),
+        "likes_received": _parse_count(raw.get("likes_raw", "0")),
+        "recent_notes": raw.get("recent_notes", []),
+        "fetched_at": datetime.now().isoformat(timespec="seconds"),
+    }
+
+
+async def _deep_fetch_one(page: Page, note: dict) -> dict | None:
+    """
+    Navigate to a single note, extract content/comments/author.
+    Returns dict with keys: note, author, comments.  None on hard failure.
+    """
+    try:
+        await page.goto(note["url"], wait_until="networkidle", timeout=30_000)
+    except Exception:
+        # Fallback: try domcontentloaded
+        try:
+            await page.goto(note["url"], wait_until="domcontentloaded", timeout=30_000)
+        except Exception:
+            return None
+
+    # Detect redirect to login/error page
+    current_url = page.url
+    if "login" in current_url or "error" in current_url:
+        return None
+
+    await _jitter(1.5, 3.0)
+
+    content    = await _extract_note_content(page)
+    image_urls = await _extract_note_images(page)
+    comments   = await _extract_comments(page)
+
+    note_id = note.get("id") or note.get("note_id", "")
+    enriched_note = {
+        "note_id":         note_id,
+        "keyword":         note.get("_keyword", ""),
+        "title":           note.get("title", ""),
+        "content":         content,
+        "image_urls":      image_urls or note.get("image_urls", []),
+        "cover_url":       note.get("cover_url", ""),
+        "likes":           note.get("likes", 0),
+        "collects":        note.get("collects", 0),
+        "comments_count":  note.get("comments", 0),
+        "published_at":    note.get("published_at", ""),
+        "author_user_id":  note.get("author_user_id", ""),
+        "author_nickname": note.get("author", ""),
+        "author_avatar":   note.get("author_avatar", ""),
+        "url":             note.get("url", ""),
+        "deep_fetched_at": datetime.now().isoformat(timespec="seconds"),
+    }
+
+    # Navigate to author page
+    author = None
+    navigated = await _navigate_to_author(page)
+    if navigated:
+        await _jitter(2.0, 3.5)
+        author = await _extract_author_info(page)
+        # Backfill user_id if not detected
+        if not author["user_id"] and note.get("author_user_id"):
+            author["user_id"] = note["author_user_id"]
+        if not author["nickname"] and note.get("author"):
+            author["nickname"] = note["author"]
+
+    return {"note": enriched_note, "author": author, "comments": comments}
+
+
+async def deep_fetch_notes(
+    notes: list[dict],
+    keyword: str = "",
+    force_refetch: bool = False,
+) -> None:
+    """
+    Deep-fetch each note with a visible browser: navigate to each post,
+    extract content/comments/author, save to database.
+    Notes must be the list returned by search().
+    """
+    import storage as _storage  # local import to avoid circular dependency
+
+    if not BROWSER_PROFILE.exists():
+        raise FileNotFoundError("未找到登录信息，请先运行 `python cli.py login`")
+
+    total = len(notes)
+    print(
+        f"\n🔍 深度抓取 {total} 篇帖子"
+        f"（可见浏览器，预计 {max(1, total * 12 // 60)} 分钟）…\n"
+        "   💡 可最小化浏览器窗口，继续使用电脑\n"
+    )
+
+    p = await async_playwright().start()
+    ctx: BrowserContext = await p.chromium.launch_persistent_context(
+        str(BROWSER_PROFILE),
+        headless=False,
+        user_agent=_UA,
+        viewport={"width": 1280, "height": 900},
+        args=["--window-position=80,80"],
+    )
+
+    try:
+        # Warm up
+        warmup_page: Page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+        await warmup_page.goto(XHS_BASE, wait_until="load", timeout=20_000)
+        await _jitter(1.5, 2.5)
+        await warmup_page.close()
+
+        for i, note in enumerate(notes, 1):
+            note_id = note.get("id") or note.get("note_id", "")
+            title_preview = (note.get("title") or "（无标题）")[:30]
+            print(f"  [{i}/{total}] {title_preview}…")
+
+            if not force_refetch and _storage.get_note_deep_status(note_id):
+                print("    ↳ 已抓取，跳过（--force-refetch 可强制重新抓取）")
+                continue
+
+            # Inject keyword for storage
+            note["_keyword"] = keyword
+
+            page: Page = await ctx.new_page()
+            try:
+                result = await _deep_fetch_one(page, note)
+                if result:
+                    _storage.upsert_note(result["note"])
+                    if result.get("author") and result["author"].get("user_id"):
+                        _storage.save_author(result["author"])
+                    if result.get("comments"):
+                        _storage.save_comments(note_id, result["comments"])
+                    print(
+                        f"    ✅ 正文 {len(result['note'].get('content', ''))} 字 · "
+                        f"{len(result.get('comments', []))} 条评论 · "
+                        f"粉丝 {result['author'].get('fans', -1) if result.get('author') else '—'}"
+                    )
+                else:
+                    print("    ⚠️  抓取失败（可能触发风控或页面结构变化）")
+            except Exception as exc:
+                print(f"    ❌ 错误：{exc}")
+            finally:
+                await page.close()
+
+            if i < total:
+                delay = random.uniform(8.0, 15.0)
+                print(f"    ⏳ 等待 {delay:.0f} 秒…")
+                await asyncio.sleep(delay)
+
+    finally:
+        await ctx.close()
+
+    print("\n✅ 深度抓取完成！\n")
