@@ -143,6 +143,31 @@ def export(
 
 
 @app.command()
+def view(
+    keyword: str = typer.Argument(..., help="查看该关键词最近一次搜索结果"),
+    out: Optional[Path] = typer.Option(
+        None, "--out", "-o",
+        help="输出文件路径（默认：当前目录）",
+    ),
+    no_open: bool = typer.Option(False, "--no-open", help="只生成文件，不打开浏览器"),
+) -> None:
+    """生成可排序/可搜索的 HTML 数据表（带封面缩略图、点击查看大图）。"""
+    records = storage.load(keyword, limit=1)
+    if not records:
+        err_console.print(f"\n[yellow]未找到「{keyword}」的历史记录，请先运行 search 命令。[/yellow]\n")
+        raise typer.Exit(code=1)
+
+    notes = records[0]["notes"]
+    days  = records[0]["days"]
+    path = display.generate_table_html(
+        notes, keyword, days,
+        out_path=out,
+        open_browser=not no_open,
+    )
+    console.print(f"[green]✅ 数据表已生成（{len(notes)} 条）：[/green][dim]{path}[/dim]\n")
+
+
+@app.command()
 def keywords() -> None:
     """列出所有搜索过的关键词及搜索次数。"""
     rows = storage.list_keywords()
