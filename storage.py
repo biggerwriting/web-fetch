@@ -291,10 +291,19 @@ def get_note_deep_status(note_id: str) -> bool:
 
 
 def get_keywords_stats() -> list[dict]:
-    """Return keyword stats (most recent search per keyword) for web API."""
+    """
+    Return keyword stats for web API.
+    Merges two sources:
+      - searches table  (keywords searched via `search` command)
+      - notes table     (keywords captured via `browse` command)
+    """
     _init()
+    _init_deep_tables()
+    merged: dict[str, dict] = {}
+
     with _connect() as conn:
-        rows = conn.execute(
+        # Source 1: searches table — one entry per keyword (most recent run)
+        for r in conn.execute(
             """
             SELECT s.keyword,
                    json_array_length(s.results) AS note_count,
@@ -305,60 +314,120 @@ def get_keywords_stats() -> list[dict]:
                 WHERE s2.keyword = s.keyword
                 ORDER BY id DESC LIMIT 1
             )
-            ORDER BY s.fetched_at DESC
             """
-        ).fetchall()
-    return [dict(r) for r in rows]
+        ).fetchall():
+            merged[r["keyword"]] = dict(r)
+
+        # Source 2: notes table — keywords from `browse` (simple, non-comma values)
+        for r in conn.execute(
+            """
+            SELECT keyword,
+                   COUNT(*)            AS note_count,
+                   MAX(deep_fetched_at) AS last_searched_at
+            FROM notes
+            WHERE deep_fetched_at IS NOT NULL
+              AND keyword != ''
+              AND instr(keyword, ',') = 0
+            GROUP BY keyword
+            """
+        ).fetchall():
+            kw = r["keyword"]
+            if kw not in merged:
+                merged[kw] = dict(r)
+            else:
+                # Keep more recent timestamp and max note_count
+                existing = merged[kw]
+                if (r["last_searched_at"] or "") > (existing["last_searched_at"] or ""):
+                    existing["last_searched_at"] = r["last_searched_at"]
+
+    return sorted(
+        merged.values(),
+        key=lambda x: x.get("last_searched_at") or "",
+        reverse=True,
+    )
 
 
 def get_notes_for_web(keyword: str) -> list[dict]:
     """
-    Return notes list for a keyword (from most recent search run),
-    augmented with deep_fetched_at from notes table.
+    Return notes list for a keyword, merging two sources:
+      1. Most recent `searches` run (gives rich XHR metadata: likes, cover, etc.)
+      2. `notes` table rows where keyword matches (browse-captured notes)
+    Notes in both sources are merged; `notes` table always provides deep_fetched_at.
     """
     _init()
     _init_deep_tables()
+
+    result_map: dict[str, dict] = {}
+
+    # Source 1: searches table (most recent run)
     with _connect() as conn:
         row = conn.execute(
             "SELECT results FROM searches WHERE keyword = ? ORDER BY id DESC LIMIT 1",
             (keyword,),
         ).fetchone()
-    if not row:
-        return []
-
-    raw_notes: list[dict] = json.loads(row["results"])
-    note_ids = [n.get("id") or n.get("note_id", "") for n in raw_notes]
-
-    if note_ids:
-        with _connect() as conn:
-            placeholders = ",".join("?" * len(note_ids))
-            deep_rows = conn.execute(
-                f"SELECT note_id, deep_fetched_at FROM notes WHERE note_id IN ({placeholders})",
-                note_ids,
-            ).fetchall()
-        deep_map = {r["note_id"]: r["deep_fetched_at"] for r in deep_rows}
-    else:
-        deep_map = {}
-
-    result = []
-    for n in raw_notes:
-        note_id = n.get("id") or n.get("note_id", "")
-        result.append(
-            {
-                "note_id": note_id,
-                "title": n.get("title", ""),
-                "cover_url": n.get("cover_url", ""),
-                "likes": n.get("likes", 0),
-                "collects": n.get("collects", 0),
+    if row:
+        for n in json.loads(row["results"]):
+            note_id = n.get("id") or n.get("note_id", "")
+            if not note_id:
+                continue
+            result_map[note_id] = {
+                "note_id":        note_id,
+                "title":          n.get("title", ""),
+                "cover_url":      n.get("cover_url", ""),
+                "likes":          n.get("likes", 0),
+                "collects":       n.get("collects", 0),
                 "comments_count": n.get("comments", 0),
-                "published_at": n.get("published_at", ""),
-                "author_nickname": n.get("author", ""),
+                "published_at":   n.get("published_at", ""),
+                "author_nickname":n.get("author", ""),
                 "author_user_id": n.get("author_user_id", ""),
-                "url": n.get("url", ""),
-                "deep_fetched_at": deep_map.get(note_id),
+                "url":            n.get("url", ""),
+                "deep_fetched_at":None,
+                "source":         "search",
             }
-        )
-    return result
+
+    # Source 2: notes table (browse-captured + --deep enriched)
+    # Match keyword stored as plain value or inside comma-separated list
+    with _connect() as conn:
+        note_rows = conn.execute(
+            """
+            SELECT note_id, title, cover_url, likes, collects, comments_count,
+                   published_at, author_nickname, author_user_id, url, deep_fetched_at
+            FROM notes
+            WHERE deep_fetched_at IS NOT NULL
+              AND (',' || keyword || ',') LIKE ?
+            ORDER BY deep_fetched_at DESC
+            """,
+            (f"%,{keyword},%",),
+        ).fetchall()
+
+    for r in note_rows:
+        note_id = r["note_id"]
+        if note_id in result_map:
+            # Enrich existing entry with deep_fetched_at
+            result_map[note_id]["deep_fetched_at"] = r["deep_fetched_at"]
+        else:
+            # Browse-only note: use what we captured
+            result_map[note_id] = {
+                "note_id":        note_id,
+                "title":          r["title"],
+                "cover_url":      r["cover_url"],
+                "likes":          r["likes"],
+                "collects":       r["collects"],
+                "comments_count": r["comments_count"],
+                "published_at":   r["published_at"],
+                "author_nickname":r["author_nickname"],
+                "author_user_id": r["author_user_id"],
+                "url":            r["url"],
+                "deep_fetched_at":r["deep_fetched_at"],
+                "source":         "browse",
+            }
+
+    # Sort: search-sourced first (have likes/cover), then browse-only by capture time
+    return sorted(
+        result_map.values(),
+        key=lambda n: (n.get("source") == "search", n.get("likes") or 0),
+        reverse=True,
+    )
 
 
 def get_note_detail(note_id: str) -> dict:
