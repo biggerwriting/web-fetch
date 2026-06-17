@@ -11,7 +11,6 @@ tmp_dir = tempfile.mkdtemp()
 os.environ["XHS_DB_PATH"] = str(Path(tmp_dir) / "test.db")
 
 # Patch DB_PATH before importing storage
-import importlib
 sys.path.insert(0, str(Path(__file__).parent.parent))
 import storage
 storage.DB_PATH = Path(tmp_dir) / "test.db"
@@ -117,12 +116,12 @@ def test_get_keywords_stats():
     keywords = [s["keyword"] for s in stats]
     assert "测试词" in keywords
     match = next(s for s in stats if s["keyword"] == "测试词")
-    assert match["note_count"] >= 1
+    assert match["note_count"] == 1
 
 
 def test_get_notes_for_web():
     notes = storage.get_notes_for_web("测试词")
-    assert len(notes) >= 1
+    assert len(notes) == 1
     assert "note_id" in notes[0]
     assert "title" in notes[0]
     assert "deep_fetched_at" in notes[0]

@@ -389,7 +389,7 @@ def get_note_detail(note_id: str) -> dict:
 
     author = dict(author_row) if author_row else None
     if author and author.get("recent_notes"):
-        author["recent_notes_parsed"] = json.loads(author["recent_notes"])
+        author["recent_notes"] = json.loads(author["recent_notes"])
 
     return {
         "note": note,
