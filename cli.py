@@ -10,6 +10,12 @@ Usage:
 """
 
 import asyncio
+import os
+import signal
+import subprocess
+import sys
+import time
+import webbrowser
 from pathlib import Path
 from typing import Optional
 
@@ -116,8 +122,16 @@ def search(
         50000, "--fans-max",
         help="低粉爆款模式：粉丝数低于此值才标记为爆款（默认 5 万）",
     ),
+    deep: bool = typer.Option(
+        False, "--deep",
+        help="深度模式：真实点击抓取帖子正文、评论和作者主页（较慢）",
+    ),
+    force_refetch: bool = typer.Option(
+        False, "--force-refetch",
+        help="深度模式：强制重新抓取已有数据",
+    ),
 ) -> None:
-    """搜索近 N 天内点赞最多的小红书帖子。加 --viral 可找低粉爆款。"""
+    """搜索近 N 天内点赞最多的小红书帖子。加 --viral 可找低粉爆款；加 --deep 抓取完整正文。"""
     with Progress(
         SpinnerColumn(),
         TextColumn("[progress.description]{task.description}"),
@@ -154,6 +168,19 @@ def search(
     if html and notes:
         path = display.export_html(notes, keyword, days, viral_mode=viral)
         console.print(f"[green]✅ HTML 已导出：[/green][dim]{path}[/dim]\n")
+
+    if deep and notes:
+        with Progress(
+            SpinnerColumn(),
+            TextColumn("[progress.description]{task.description}"),
+            transient=True,
+        ) as progress:
+            progress.add_task(
+                f"深度抓取 {len(notes)} 篇帖子（正文+评论+作者）…", total=None
+            )
+            asyncio.run(
+                scraper.deep_fetch_notes(notes, keyword=keyword, force_refetch=force_refetch)
+            )
 
 
 @app.command()
@@ -246,6 +273,74 @@ def history(
     """查看某关键词的历史搜索记录（可用于热度趋势对比）。"""
     records = storage.load(keyword, limit=limit)
     display.show_history(records, keyword)
+
+
+serve_app = typer.Typer(help="本地 Web 服务管理")
+app.add_typer(serve_app, name="serve")
+
+_PID_FILE = Path.home() / ".xhs" / "server.pid"
+
+
+@serve_app.command(name="start")
+def serve_start(
+    port: int = typer.Option(8765, "--port", "-p", help="监听端口"),
+    no_open: bool = typer.Option(False, "--no-open", help="不自动打开浏览器"),
+) -> None:
+    """后台启动本地 Web 服务（http://localhost:<port>）。"""
+    if _PID_FILE.exists():
+        pid = int(_PID_FILE.read_text().strip())
+        try:
+            os.kill(pid, 0)
+            console.print(
+                f"[yellow]服务已在运行中（PID {pid}），"
+                f"访问 http://localhost:{port}[/yellow]\n"
+            )
+            return
+        except OSError:
+            _PID_FILE.unlink(missing_ok=True)
+
+    web_dir = Path(__file__).parent
+    proc = subprocess.Popen(
+        [
+            sys.executable, "-m", "uvicorn", "web.server:app",
+            "--host", "127.0.0.1",
+            "--port", str(port),
+            "--log-level", "warning",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+        cwd=str(web_dir),
+    )
+    _PID_FILE.parent.mkdir(parents=True, exist_ok=True)
+    _PID_FILE.write_text(str(proc.pid))
+
+    console.print(f"[green]✅ Web 服务启动中…[/green]")
+    time.sleep(1.5)
+
+    if not no_open:
+        webbrowser.open(f"http://localhost:{port}")
+
+    console.print(
+        f"[green]🌐 http://localhost:{port}[/green]\n"
+        f"[dim]   PID: {proc.pid}  |  停止: python cli.py serve stop[/dim]\n"
+    )
+
+
+@serve_app.command(name="stop")
+def serve_stop() -> None:
+    """停止后台 Web 服务。"""
+    if not _PID_FILE.exists():
+        console.print("[yellow]没有运行中的 Web 服务。[/yellow]\n")
+        return
+    pid = int(_PID_FILE.read_text().strip())
+    try:
+        os.kill(pid, signal.SIGTERM)
+        _PID_FILE.unlink(missing_ok=True)
+        console.print(f"[green]✅ Web 服务已停止（PID {pid}）。[/green]\n")
+    except OSError:
+        _PID_FILE.unlink(missing_ok=True)
+        console.print("[yellow]服务已不在运行，PID 文件已清理。[/yellow]\n")
 
 
 # ── entry point ───────────────────────────────────────────────────────────────
