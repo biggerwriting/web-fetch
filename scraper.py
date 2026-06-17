@@ -166,33 +166,43 @@ def _extract_notes(
 
 async def _fetch_fan_count(page: Page, user_id: str) -> int:
     """
-    Visit a user profile page and extract follower count from DOM.
-    XHS renders the stats panel as: <count> 关注 <count> 粉丝 <count> 获赞与收藏
+    Visit a user profile page and extract follower count.
+    Uses a visible browser (headless=False) to bypass XHS bot detection.
     Returns -1 if count cannot be determined.
     """
     try:
         await page.goto(
             f"{XHS_BASE}/user/profile/{user_id}",
-            wait_until="networkidle",
-            timeout=15_000,
+            wait_until="load",
+            timeout=20_000,
         )
-        await _jitter(*_DELAY_AFTER_LOAD)
+        # Wait for JS to render the stats panel
+        await _jitter(2.5, 4.5)
 
-        # Walk DOM: find the element whose text is exactly "粉丝",
-        # then grab its previous sibling's text (which is the count).
+        body_text = await page.inner_text("body")
+
+        # Strategy 1: regex on full body text  "278\n粉丝" or "278 粉丝"
+        m = re.search(r"([\d.]+\s*[万亿]?)\s*[\s\n]*粉丝", body_text)
+        if m:
+            return _parse_count(m.group(1).strip())
+
+        # Strategy 2: DOM — previousElementSibling of the '粉丝' label
         count_text = await page.evaluate("""() => {
             for (const el of document.querySelectorAll('*')) {
                 if (el.children.length === 0
-                    && el.innerText
-                    && el.innerText.trim() === '粉丝') {
+                    && (el.innerText || '').trim() === '粉丝') {
                     const prev = el.previousElementSibling;
                     if (prev) return prev.innerText.trim();
+                    // Try grandparent's previous sibling
+                    const par = el.parentElement;
+                    if (par && par.previousElementSibling)
+                        return par.previousElementSibling.innerText.trim();
                 }
             }
             return null;
         }""")
-
         return _parse_count(count_text) if count_text else -1
+
     except Exception:
         return -1
 
@@ -203,12 +213,10 @@ async def enrich_with_viral_data(
     max_fans_threshold: int = 50_000,
 ) -> None:
     """
-    Fetch follower counts for each unique author and add to notes (in-place).
-    Also computes:
-      viral_score  = (likes + collects + comments) / max(fans, 1)
-      is_viral     = fans < threshold AND viral_score > 1.0
+    Fetch follower counts for each unique author (visible browser to bypass
+    XHS bot detection).  Browser window can be minimised while running.
+    Adds fans / viral_score / is_viral to each note in-place.
     """
-    # Collect unique user IDs (skip empty ones)
     user_ids = list({
         n["author_user_id"]
         for n in notes
@@ -217,23 +225,41 @@ async def enrich_with_viral_data(
     if not user_ids:
         return
 
+    print(
+        f"\n🌐 打开浏览器窗口抓取 {len(user_ids)} 位作者粉丝数"
+        "（可最小化窗口，继续使用电脑）…"
+    )
+
     fan_cache: dict[str, int] = {}
 
     async with async_playwright() as p:
-        browser: Browser = await p.chromium.launch(headless=True)
+        # headless=False — visible browser bypasses XHS security checks
+        browser: Browser = await p.chromium.launch(
+            headless=False,
+            args=["--window-size=900,700", "--window-position=100,100"],
+        )
         ctx: BrowserContext = await browser.new_context(
             user_agent=_UA,
-            viewport={"width": 1280, "height": 900},
+            viewport={"width": 900, "height": 700},
         )
         await ctx.add_cookies(cookies)
         page: Page = await ctx.new_page()
 
-        for uid in user_ids:
+        # Warm up: visit homepage first so subsequent profile pages load cleanly
+        await page.goto(XHS_BASE, wait_until="load", timeout=20_000)
+        await _jitter(1.5, 3.0)
+
+        for i, uid in enumerate(user_ids, 1):
             fans = await _fetch_fan_count(page, uid)
             fan_cache[uid] = fans
+            label = "—" if fans < 0 else (
+                f"{fans/10000:.1f}万" if fans >= 10000 else str(fans)
+            )
+            print(f"  [{i}/{len(user_ids)}] {uid[:16]}…  粉丝: {label}")
             await _jitter(*_DELAY_BETWEEN_PROFILES)
 
         await browser.close()
+    print("✅ 粉丝数抓取完成，浏览器已关闭\n")
 
     # Enrich each note
     for note in notes:
