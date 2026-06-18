@@ -348,10 +348,14 @@ function renderTableView() {
     const thumb = note.cover_url
       ? `<img class="t-thumb" src="${esc(note.cover_url)}" loading="lazy" onerror="this.style.display='none'">`
       : `<span class="t-thumb-ph"></span>`;
-    const vs = note.viral_score || 0;
-    const vsColor = vs >= 50 ? 'var(--accent)' : vs >= 10 ? '#f5a623' : vs > 0 ? 'var(--text)' : 'var(--dim)';
-    const vsCell = vs > 0
-      ? `<span style="color:${vsColor};font-weight:700">${vs}</span>`
+    const vs = (note.viral_score != null) ? note.viral_score : 0;
+    const hasFans = note.fans != null && note.fans >= 0;
+    // Color thresholds: ≥2 = very viral (red), ≥0.5 = good (orange), >0 = normal
+    const vsColor = vs >= 2 ? 'var(--accent)' : vs >= 0.5 ? '#f5a623' : vs > 0 ? 'var(--text)' : 'var(--dim)';
+    // Format: <1 → 1 decimal ("0.2"), ≥1 → integer ("2"); "—" only if fans unknown
+    const vsLabel = vs >= 1 ? String(Math.round(vs)) : vs > 0 ? vs.toFixed(1) : hasFans ? '0' : '—';
+    const vsCell = hasFans || vs > 0
+      ? `<span style="color:${vsColor};font-weight:700">${vsLabel}</span>`
       : `<span style="color:var(--dim)">—</span>`;
     tr.innerHTML = `
       <td class="t-rank">${i + 1}</td>

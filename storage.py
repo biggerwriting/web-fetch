@@ -442,7 +442,7 @@ def get_notes_for_web(keyword: str) -> list[dict]:
         fans = fans_map.get(note.get("author_user_id", ""), -1)
         note["fans"] = fans
         total = (note.get("likes") or 0) + (note.get("collects") or 0) + (note.get("comments_count") or 0)
-        note["viral_score"] = round(total / fans) if fans > 0 else 0
+        note["viral_score"] = round(total / fans, 2) if fans > 0 else 0
 
     # Sort: search-sourced first (have likes/cover), then browse-only by capture time
     return sorted(
