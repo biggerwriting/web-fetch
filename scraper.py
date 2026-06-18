@@ -46,18 +46,50 @@ async def _jitter(lo: float, hi: float) -> None:
 # ── helpers ───────────────────────────────────────────────────────────────────
 
 def _parse_count(raw) -> int:
-    """Convert '2.3万' / '1.1亿' / '1873' → int."""
+    """
+    Normalize any XHS count value to int.
+    Handles: '2.9万' → 29000, '1.1亿' → 110000000, '142' → 142,
+             0 (int) → 0, None → 0, False → 0, '—' → 0.
+    """
+    if raw is None or raw is False:
+        return 0
     s = str(raw).strip()
-    if not s or s in {"0", "—", "-", ""}:
+    if not s or s in {"0", "—", "-", "false", "False", "null", "None"}:
         return 0
     try:
         if "亿" in s:
-            return int(float(s.replace("亿", "")) * 1_0000_0000)
+            return int(float(s.replace("亿", "").strip()) * 1_0000_0000)
         if "万" in s:
-            return int(float(s.replace("万", "")) * 10_000)
-        return int(s)
+            return int(float(s.replace("万", "").strip()) * 10_000)
+        return int(float(s))          # float() first handles "142.0" edge cases
     except (ValueError, AttributeError):
         return 0
+
+
+def _take_count(*sources_and_keys) -> int:
+    """
+    None-safe count extractor.  Avoids the `or` trap where integer 0 is falsy.
+
+    Usage:
+        _take_count(interact, "liked_count", "like_count",
+                    card,    "liked_count", "like_count")
+
+    Scans (dict, key) pairs in order; returns _parse_count of the FIRST value
+    whose key exists in its dict (even if that value is 0 or "0").
+    Falls back to 0 if nothing found.
+
+    Call signature: alternating dicts and str keys.
+    Each dict applies to ALL immediately following keys until the next dict.
+    """
+    result = 0
+    current_dict: dict = {}
+    for token in sources_and_keys:
+        if isinstance(token, dict):
+            current_dict = token
+        elif isinstance(token, str) and current_dict is not None:
+            if token in current_dict:
+                return _parse_count(current_dict[token])
+    return result
 
 
 def _parse_publish_date(corner_tags: list) -> str:
@@ -129,11 +161,11 @@ def _extract_notes(
                     image_urls.append(info["url"])
                     break
 
-        # Interaction counts
+        # Interaction counts — _take_count handles "2.9万", "142", 0, None
         interact: dict = card.get("interact_info") or {}
-        likes    = _parse_count(interact.get("liked_count", 0))
-        collects = _parse_count(interact.get("collected_count", 0))
-        comments = _parse_count(interact.get("comment_count", 0))
+        likes    = _take_count(interact, "liked_count",     "like_count")
+        collects = _take_count(interact, "collected_count", "collect_count")
+        comments = _take_count(interact, "comment_count",   "comments_count")
 
         # Author
         user: dict = card.get("user") or {}
@@ -841,11 +873,20 @@ async def _on_feed(response, keyword: str, storage_mod) -> None:
             or (image_urls[0] if image_urls else "")
         )
 
-        # Interaction counts
+        # Interaction counts — use _take_count to avoid int-0 falsy trap
         interact = card.get("interact_info") or {}
-        likes         = _parse_count(interact.get("liked_count", 0))
-        collects      = _parse_count(interact.get("collected_count", 0))
-        comments_cnt  = _parse_count(interact.get("comment_count", 0))
+        likes = _take_count(
+            interact, "liked_count", "like_count",
+            card,     "liked_count", "like_count",
+        )
+        collects = _take_count(
+            interact, "collected_count", "collect_count",
+            card,     "collected_count",
+        )
+        comments_cnt = _take_count(
+            interact, "comment_count", "comments_count",
+            card,     "comment_count",
+        )
 
         # Author
         user           = card.get("user") or {}
@@ -886,6 +927,10 @@ async def _on_feed(response, keyword: str, storage_mod) -> None:
             "url":             f"{XHS_BASE}/explore/{note_id}",
             "deep_fetched_at": datetime.now().isoformat(timespec="seconds"),
         })
+        # Save basic author record (INSERT OR IGNORE — never overwrites fans/bio)
+        if author_user_id and author_nick:
+            storage_mod.save_author_basic(author_user_id, author_nick, author_avatar)
+
         label = (title or content)[:28] or note_id
         print(
             f"  📄 {label}"
@@ -895,6 +940,47 @@ async def _on_feed(response, keyword: str, storage_mod) -> None:
         saved += 1
 
     return saved
+
+
+async def _on_userinfo(response, storage_mod) -> None:
+    """
+    edith.xiaohongshu.com/api/sns/web/v1/user/userinfo (or otherinfo)
+    Fires when note page loads the author's profile panel — contains fans/bio.
+    """
+    try:
+        body = await response.json()
+    except Exception:
+        return
+
+    data     = body.get("data") or {}
+    basic    = data.get("basic_info") or {}
+    interact = data.get("interact_info") or {}
+
+    user_id  = data.get("user_id") or basic.get("user_id") or ""
+    if not user_id:
+        m = re.search(r"target_user_id=([A-Za-z0-9]+)", response.url)
+        if m:
+            user_id = m.group(1)
+    if not user_id:
+        return
+
+    nickname = basic.get("nickname", "")
+    if not nickname:
+        return
+
+    storage_mod.save_author({
+        "user_id":        user_id,
+        "nickname":       nickname,
+        "avatar_url":     basic.get("images", "") or basic.get("avatar", ""),
+        "bio":            basic.get("desc", "") or basic.get("bio", ""),
+        "fans":           _parse_count(interact.get("fans") or interact.get("fans_count") or "0"),
+        "following":      _parse_count(interact.get("follows") or interact.get("following_count") or "0"),
+        "likes_received": _parse_count(interact.get("interaction") or "0"),
+        "recent_notes":   [],
+        "fetched_at":     datetime.now().isoformat(timespec="seconds"),
+    })
+    fans_raw = interact.get("fans") or interact.get("fans_count") or "—"
+    print(f"  👤 @{nickname}  粉丝 {fans_raw}  已保存（profile）")
 
 
 async def _on_comment_page(response, storage_mod) -> None:
@@ -1115,6 +1201,32 @@ async def browse_and_monitor(keyword: str, days: int = 7) -> None:
         print("   浏览帖子 → 自动捕获正文 + 评论 + 作者信息")
         print("   按 Ctrl+C 停止\n")
 
+        async def _auto_hover() -> None:
+            """Dispatch mouseover on author element to auto-trigger hover_card API."""
+            await asyncio.sleep(2.5)
+            try:
+                await page.evaluate(
+                    """() => {
+                        const sels = [
+                            '.author-wrapper',
+                            '[class*="authorWrapper"]',
+                            '[class*="noteAuthor"]',
+                            '.note-header .author',
+                        ];
+                        for (const sel of sels) {
+                            const el = document.querySelector(sel);
+                            if (el) {
+                                el.dispatchEvent(new MouseEvent('mouseover', {bubbles: true}));
+                                el.dispatchEvent(new MouseEvent('mouseenter', {bubbles: true}));
+                                return sel;
+                            }
+                        }
+                        return null;
+                    }"""
+                )
+            except Exception:
+                pass
+
         async def on_response(resp) -> None:
             if resp.status != 200:
                 return
@@ -1128,9 +1240,14 @@ async def browse_and_monitor(keyword: str, days: int = 7) -> None:
                 elif "/api/sns/web/v1/feed" in url or "/api/sns/web/v2/feed" in url:
                     n = await _on_feed(resp, keyword, _storage)
                     stats["notes"] += n or 0
+                    # Auto-trigger hover to capture author fans count
+                    asyncio.ensure_future(_auto_hover())
                 elif "comment/page" in url:
                     await _on_comment_page(resp, _storage)
                     stats["comments"] += 1
+                elif "userinfo" in url or "otherinfo" in url:
+                    await _on_userinfo(resp, _storage)
+                    stats["authors"] += 1
             except Exception:
                 pass  # never interrupt the user's browsing
 
