@@ -620,6 +620,7 @@ function renderAuthorTable() {
           ${ath('nickname', '昵称')}
           ${ath('fans', '粉丝', 't-num')}
           ${ath('likes_received', '获赞', 't-num')}
+          ${ath('likes_fans_ratio', '赞粉比⚡', 't-num')}
           ${ath('following', '关注', 't-num')}
           <th>简介</th>
           ${ath('note_count', '帖子数', 't-num')}
@@ -635,12 +636,19 @@ function renderAuthorTable() {
     const av = author.avatar_url
       ? `<img class="a-av" src="${esc(author.avatar_url)}" onerror="this.src=''">`
       : `<span class="a-av"></span>`;
+    const lfr = author.likes_fans_ratio || 0;
+    const lfrColor = lfr >= 50 ? 'var(--accent)' : lfr >= 10 ? '#f5a623' : lfr > 0 ? 'var(--text)' : 'var(--dim)';
+    const lfrLabel = lfr >= 1 ? String(Math.round(lfr)) : lfr > 0 ? lfr.toFixed(1) : (author.fans >= 0 ? '0' : '—');
+    const lfrCell = author.fans >= 0 || lfr > 0
+      ? `<span style="color:${lfrColor};font-weight:700">${lfrLabel}</span>`
+      : `<span style="color:var(--dim)">—</span>`;
     tr.innerHTML = `
       <td style="color:var(--dim);font-size:12px;text-align:center">${i + 1}</td>
       <td>${av}</td>
       <td><div class="a-name">@${esc(author.nickname || '—')}</div></td>
       <td class="t-num">${author.fans >= 0 ? fmt(author.fans) : '—'}</td>
       <td class="t-num">${author.likes_received > 0 ? fmt(author.likes_received) : '—'}</td>
+      <td class="t-viral">${lfrCell}</td>
       <td class="t-num">${author.following > 0 ? fmt(author.following) : '—'}</td>
       <td><div class="a-bio">${esc(author.bio || '')}</div></td>
       <td class="t-num">${author.note_count || 0}</td>

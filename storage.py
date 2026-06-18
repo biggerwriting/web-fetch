@@ -116,15 +116,15 @@ def _init_deep_tables() -> None:
             );
 
             CREATE TABLE IF NOT EXISTS authors (
-                user_id          TEXT PRIMARY KEY,
-                nickname         TEXT NOT NULL DEFAULT '',
-                avatar_url       TEXT NOT NULL DEFAULT '',
-                bio              TEXT NOT NULL DEFAULT '',
-                fans             INTEGER NOT NULL DEFAULT -1,
-                following        INTEGER NOT NULL DEFAULT 0,
-                likes_received   INTEGER NOT NULL DEFAULT 0,
-                recent_notes     TEXT NOT NULL DEFAULT '[]',
-                fetched_at       TEXT
+                user_id           TEXT PRIMARY KEY,
+                nickname          TEXT NOT NULL DEFAULT '',
+                avatar_url        TEXT NOT NULL DEFAULT '',
+                bio               TEXT NOT NULL DEFAULT '',
+                fans              INTEGER NOT NULL DEFAULT -1,
+                following         INTEGER NOT NULL DEFAULT 0,
+                likes_received    INTEGER NOT NULL DEFAULT 0,
+                recent_notes      TEXT NOT NULL DEFAULT '[]',
+                fetched_at        TEXT
             );
 
             CREATE TABLE IF NOT EXISTS comments (
@@ -138,6 +138,24 @@ def _init_deep_tables() -> None:
             );
             """
         )
+        # Migration: add likes_fans_ratio column if missing, then backfill
+        try:
+            conn.execute(
+                "ALTER TABLE authors ADD COLUMN likes_fans_ratio REAL NOT NULL DEFAULT 0"
+            )
+            # Backfill all existing rows immediately after adding the column
+            conn.execute(
+                """
+                UPDATE authors
+                SET likes_fans_ratio = CASE
+                    WHEN fans > 0 AND likes_received > 0
+                        THEN ROUND(CAST(likes_received AS REAL) / fans, 2)
+                    ELSE 0
+                END
+                """
+            )
+        except Exception:
+            pass  # column already exists — nothing to do
 
 
 def upsert_note(note: dict) -> None:
@@ -221,36 +239,49 @@ def upsert_note(note: dict) -> None:
             )
 
 
+def _calc_likes_fans_ratio(likes_received: int, fans: int) -> float:
+    """赞粉比 = 作者总获赞 / 粉丝数，保留 2 位小数。未知粉丝时返回 0。"""
+    if fans > 0 and likes_received > 0:
+        return round(likes_received / fans, 2)
+    return 0.0
+
+
 def save_author(author: dict) -> None:
-    """Insert or replace an author record."""
+    """Insert or replace an author record (including likes_fans_ratio)."""
     _init_deep_tables()
+    fans           = author.get("fans", -1)
+    likes_received = author.get("likes_received", 0)
+    ratio          = _calc_likes_fans_ratio(likes_received, fans)
+
     with _connect() as conn:
         conn.execute(
             """
             INSERT INTO authors (
                 user_id, nickname, avatar_url, bio, fans, following,
-                likes_received, recent_notes, fetched_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                likes_received, recent_notes, fetched_at, likes_fans_ratio
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(user_id) DO UPDATE SET
-                nickname = excluded.nickname,
-                avatar_url = excluded.avatar_url,
-                bio = excluded.bio,
-                fans = excluded.fans,
-                following = excluded.following,
-                likes_received = excluded.likes_received,
-                recent_notes = excluded.recent_notes,
-                fetched_at = excluded.fetched_at
+                nickname         = excluded.nickname,
+                avatar_url       = excluded.avatar_url,
+                bio              = excluded.bio,
+                fans             = excluded.fans,
+                following        = excluded.following,
+                likes_received   = excluded.likes_received,
+                recent_notes     = excluded.recent_notes,
+                fetched_at       = excluded.fetched_at,
+                likes_fans_ratio = excluded.likes_fans_ratio
             """,
             (
                 author["user_id"],
                 author.get("nickname", ""),
                 author.get("avatar_url", ""),
                 author.get("bio", ""),
-                author.get("fans", -1),
+                fans,
                 author.get("following", 0),
-                author.get("likes_received", 0),
+                likes_received,
                 json.dumps(author.get("recent_notes", []), ensure_ascii=False),
                 author.get("fetched_at", datetime.now().isoformat(timespec="seconds")),
+                ratio,
             ),
         )
 
