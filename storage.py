@@ -492,3 +492,83 @@ def get_note_detail(note_id: str) -> dict:
         "author": author,
         "comments": [dict(r) for r in comment_rows],
     }
+
+
+# ── author library ────────────────────────────────────────────────────────────
+
+def save_author_basic(user_id: str, nickname: str, avatar_url: str) -> None:
+    """INSERT OR IGNORE — never overwrites fans/bio already captured by hover_card."""
+    _init_deep_tables()
+    with _connect() as conn:
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO authors
+                (user_id, nickname, avatar_url, bio, fans, following,
+                 likes_received, recent_notes, fetched_at)
+            VALUES (?, ?, ?, '', -1, 0, 0, '[]', datetime('now'))
+            """,
+            (user_id, nickname, avatar_url),
+        )
+
+
+def get_all_authors() -> list[dict]:
+    """Return all authors with note count, sorted by fans desc (unknown last)."""
+    _init_deep_tables()
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT a.user_id, a.nickname, a.avatar_url, a.bio,
+                   a.fans, a.following, a.likes_received, a.fetched_at,
+                   COUNT(n.note_id) AS note_count
+            FROM   authors a
+            LEFT   JOIN notes n
+                   ON  n.author_user_id = a.user_id
+                   AND n.deep_fetched_at IS NOT NULL
+            WHERE  a.user_id != ''
+            GROUP  BY a.user_id
+            ORDER  BY CASE WHEN a.fans < 0 THEN 9999999999 ELSE -a.fans END
+            """
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_author_notes(user_id: str) -> dict:
+    """Return author profile + all their captured notes (with viral_score)."""
+    _init_deep_tables()
+    with _connect() as conn:
+        author_row = conn.execute(
+            "SELECT * FROM authors WHERE user_id = ?", (user_id,)
+        ).fetchone()
+        if not author_row:
+            return {}
+
+        author = dict(author_row)
+        if author.get("recent_notes"):
+            try:
+                author["recent_notes"] = json.loads(author["recent_notes"])
+            except (json.JSONDecodeError, TypeError):
+                author["recent_notes"] = []
+
+        note_rows = conn.execute(
+            """
+            SELECT note_id, title, cover_url, likes, collects, comments_count,
+                   published_at, deep_fetched_at, url, keyword
+            FROM   notes
+            WHERE  author_user_id = ?
+            ORDER  BY likes DESC, deep_fetched_at DESC
+            """,
+            (user_id,),
+        ).fetchall()
+
+    fans = author.get("fans", -1)
+    notes = []
+    for r in note_rows:
+        n = dict(r)
+        total = (n.get("likes") or 0) + (n.get("collects") or 0) + (n.get("comments_count") or 0)
+        n["fans"]            = fans
+        n["author_nickname"] = author.get("nickname", "")
+        n["author_user_id"]  = user_id
+        n["viral_score"]     = round(total / fans, 2) if fans > 0 else 0
+        notes.append(n)
+
+    return {"author": author, "notes": notes}

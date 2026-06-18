@@ -173,13 +173,56 @@
     .t-date { color: var(--dim); font-size: 12px; white-space: nowrap; }
     .t-viral { text-align: right; font-size: 12px; font-weight: 600; white-space: nowrap; }
     .t-status { text-align: center; }
+
+    /* ── nav tabs ── */
+    .nav-tabs { display: flex; gap: 4px; margin-left: auto; }
+    .nav-tab { background: none; border: 1px solid var(--border); color: var(--dim);
+               padding: 5px 14px; border-radius: 6px; cursor: pointer; font-size: 13px;
+               transition: all .15s; white-space: nowrap; }
+    .nav-tab.active { border-color: var(--accent); color: var(--accent); background: var(--accent-dim); }
+    .nav-tab:hover:not(.active) { color: var(--text); border-color: var(--text); }
+
+    /* ── author table ── */
+    .author-table-wrap { overflow-x: auto; }
+    .author-table { width: 100%; border-collapse: collapse; min-width: 700px; }
+    .author-table th { text-align: left; font-size: 11px; font-weight: 600; color: var(--dim);
+                       text-transform: uppercase; letter-spacing: .4px; padding: 8px 10px;
+                       border-bottom: 1px solid var(--border); cursor: pointer; user-select: none;
+                       white-space: nowrap; }
+    .author-table th:hover { color: var(--text); }
+    .author-table td { padding: 8px 10px; border-bottom: 1px solid var(--border);
+                       vertical-align: middle; font-size: 13px; }
+    .author-table tbody tr { cursor: pointer; transition: background .1s; }
+    .author-table tbody tr:hover td { background: var(--surface2); }
+    .a-av { width: 36px; height: 36px; border-radius: 50%; object-fit: cover;
+            background: var(--surface2); display: block; }
+    .a-name { font-weight: 500; }
+    .a-bio { font-size: 12px; color: var(--dim); max-width: 260px;
+             white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    /* ── author profile (detail page) ── */
+    .author-profile { display: flex; gap: 18px; align-items: flex-start;
+                      padding-bottom: 20px; border-bottom: 1px solid var(--border);
+                      margin-bottom: 20px; }
+    .ap-av { width: 72px; height: 72px; border-radius: 50%; object-fit: cover;
+             background: var(--surface2); flex-shrink: 0; }
+    .ap-name { font-size: 20px; font-weight: 700; margin-bottom: 4px; }
+    .ap-bio { font-size: 13px; color: var(--dim); line-height: 1.6; margin-bottom: 12px;
+              white-space: pre-wrap; word-break: break-word; }
+    .ap-stats { display: flex; gap: 20px; flex-wrap: wrap; }
+    .ap-stat .num { font-weight: 600; font-size: 16px; }
+    .ap-stat .lbl { font-size: 11px; color: var(--dim); }
   </style>
 </head>
 <body>
 
 <header>
-  <span id="back-btn" onclick="goHome()">← 返回</span>
+  <span id="back-btn" onclick="goBack()">← 返回</span>
   <h1 id="page-title">小红书搜索记录</h1>
+  <div class="nav-tabs">
+    <button class="nav-tab active" id="tab-search"   onclick="goHome()">🔍 搜索库</button>
+    <button class="nav-tab"        id="tab-authors"  onclick="goAuthors()">👤 作者库</button>
+  </div>
 </header>
 
 <main id="main">
@@ -197,13 +240,18 @@
 
 <script>
 /* ── state ── */
-let currentKeyword = '';
+let currentKeyword  = '';
+let currentSection  = 'search';   // 'search' | 'authors'
+let currentAuthorId = '';          // set when viewing author detail
 let carImages = [];
-let carIdx = 0;
-let noteViewMode = 'grid';   // 'grid' | 'table'
-let currentNotes = [];
-let tableSortKey = 'likes';
-let tableSortDir = -1;       // -1 = desc, 1 = asc
+let carIdx    = 0;
+let noteViewMode  = 'grid';
+let currentNotes  = [];
+let tableSortKey  = 'likes';
+let tableSortDir  = -1;
+let allAuthors    = [];
+let authorSortKey = 'fans';
+let authorSortDir = -1;
 
 /* ── dom refs ── */
 const mainEl    = document.getElementById('main');
@@ -217,11 +265,42 @@ const drawerBody = document.getElementById('drawer-body');
 loadKeywords();
 
 /* ── navigation ── */
+function _setTab(section) {
+  currentSection = section;
+  document.getElementById('tab-search').classList.toggle('active',  section === 'search');
+  document.getElementById('tab-authors').classList.toggle('active', section === 'authors');
+}
+
 function goHome() {
-  currentKeyword = '';
+  _setTab('search');
+  currentKeyword  = '';
+  currentAuthorId = '';
   backBtn.style.display = 'none';
   pageTitle.textContent = '小红书搜索记录';
   loadKeywords();
+}
+
+function goAuthors() {
+  _setTab('authors');
+  currentKeyword  = '';
+  currentAuthorId = '';
+  backBtn.style.display = 'none';
+  pageTitle.textContent = '作者库';
+  loadAuthors();
+}
+
+function goBack() {
+  if (currentSection === 'authors' && currentAuthorId) {
+    currentAuthorId = '';
+    backBtn.style.display = 'none';
+    pageTitle.textContent = '作者库';
+    loadAuthors();
+  } else if (currentSection === 'search' && currentKeyword) {
+    currentKeyword = '';
+    backBtn.style.display = 'none';
+    pageTitle.textContent = '小红书搜索记录';
+    loadKeywords();
+  }
 }
 
 function closeDrawer() {
@@ -280,7 +359,16 @@ function renderNotePage() {
 
 function switchView(mode) {
   noteViewMode = mode;
-  renderNotePage();
+  if (currentAuthorId) {
+    // In author detail: only refresh notes container + toggle buttons
+    document.querySelectorAll('.view-btn').forEach(btn => {
+      const isGrid = btn.title.includes('卡片');
+      btn.classList.toggle('active', mode === 'grid' ? isGrid : !isGrid);
+    });
+    mode === 'table' ? renderTableView() : renderGridView();
+  } else {
+    renderNotePage();
+  }
 }
 
 function renderGridView() {
@@ -483,6 +571,140 @@ function renderDetail(data, fallbackUrl) {
   }
 
   drawerBody.innerHTML = html;
+}
+
+/* ── author library ── */
+async function loadAuthors() {
+  mainEl.innerHTML = '<div class="loading">加载中…</div>';
+  allAuthors = await api('/api/authors');
+  if (!allAuthors.length) {
+    mainEl.innerHTML = '<div class="loading">暂无作者数据。使用 browse 命令浏览帖子后自动收录作者。</div>';
+    return;
+  }
+  renderAuthorTable();
+}
+
+function authorTableSort(key) {
+  authorSortDir = authorSortKey === key ? authorSortDir * -1 : -1;
+  authorSortKey = key;
+  renderAuthorTable();
+}
+
+function renderAuthorTable() {
+  const arrow = k => authorSortKey === k ? (authorSortDir === -1 ? ' ▼' : ' ▲') : '';
+  const ath = (k, label, cls = '') =>
+    `<th class="${cls}" onclick="authorTableSort('${k}')">${label}${arrow(k)}</th>`;
+
+  const sorted = [...allAuthors].sort((a, b) => {
+    const av = a[authorSortKey] ?? '';
+    const bv = b[authorSortKey] ?? '';
+    if (typeof av === 'string') return authorSortDir * av.localeCompare(bv, 'zh');
+    // Numeric: unknown fans (-1) always last
+    if (authorSortKey === 'fans') {
+      if (av < 0 && bv < 0) return 0;
+      if (av < 0) return 1;
+      if (bv < 0) return -1;
+    }
+    return (bv - av) * -authorSortDir;
+  });
+
+  mainEl.innerHTML = `
+    <div class="view-toolbar">
+      <span class="note-count">${allAuthors.length} 位作者</span>
+    </div>
+    <div class="author-table-wrap">
+      <table class="author-table">
+        <thead><tr>
+          <th style="width:44px">#</th>
+          <th style="width:48px">头像</th>
+          ${ath('nickname', '昵称')}
+          ${ath('fans', '粉丝', 't-num')}
+          ${ath('likes_received', '获赞', 't-num')}
+          ${ath('following', '关注', 't-num')}
+          <th>简介</th>
+          ${ath('note_count', '帖子数', 't-num')}
+          ${ath('fetched_at', '最近更新')}
+        </tr></thead>
+        <tbody id="a-body"></tbody>
+      </table>
+    </div>`;
+
+  const tbody = document.getElementById('a-body');
+  sorted.forEach((author, i) => {
+    const tr = el('tr');
+    const av = author.avatar_url
+      ? `<img class="a-av" src="${esc(author.avatar_url)}" onerror="this.src=''">`
+      : `<span class="a-av"></span>`;
+    tr.innerHTML = `
+      <td style="color:var(--dim);font-size:12px;text-align:center">${i + 1}</td>
+      <td>${av}</td>
+      <td><div class="a-name">@${esc(author.nickname || '—')}</div></td>
+      <td class="t-num">${author.fans >= 0 ? fmt(author.fans) : '—'}</td>
+      <td class="t-num">${author.likes_received > 0 ? fmt(author.likes_received) : '—'}</td>
+      <td class="t-num">${author.following > 0 ? fmt(author.following) : '—'}</td>
+      <td><div class="a-bio">${esc(author.bio || '')}</div></td>
+      <td class="t-num">${author.note_count || 0}</td>
+      <td class="t-date">${(author.fetched_at || '').slice(0, 10) || '—'}</td>`;
+    tr.onclick = () => loadAuthorDetail(author.user_id);
+    tbody.appendChild(tr);
+  });
+}
+
+async function loadAuthorDetail(userId) {
+  currentAuthorId = userId;
+  backBtn.style.display = 'inline';
+  mainEl.innerHTML = '<div class="loading">加载中…</div>';
+  const data = await api(`/api/author/${encodeURIComponent(userId)}`);
+  if (!data || !data.author) {
+    mainEl.innerHTML = '<div class="loading">未找到作者数据</div>';
+    return;
+  }
+  const { author, notes } = data;
+  pageTitle.textContent = `@${author.nickname || userId}`;
+
+  const avHtml = author.avatar_url
+    ? `<img class="ap-av" src="${esc(author.avatar_url)}" onerror="this.src=''">`
+    : `<span class="ap-av"></span>`;
+
+  mainEl.innerHTML = `
+    <div class="author-profile">
+      ${avHtml}
+      <div style="flex:1;min-width:0">
+        <div class="ap-name">@${esc(author.nickname || '—')}</div>
+        <div class="ap-bio">${esc(author.bio || '（无简介）')}</div>
+        <div class="ap-stats">
+          <div class="ap-stat">
+            <div class="num">${author.fans >= 0 ? fmt(author.fans) : '—'}</div>
+            <div class="lbl">粉丝</div>
+          </div>
+          <div class="ap-stat">
+            <div class="num">${author.following > 0 ? fmt(author.following) : '—'}</div>
+            <div class="lbl">关注</div>
+          </div>
+          <div class="ap-stat">
+            <div class="num">${author.likes_received > 0 ? fmt(author.likes_received) : '—'}</div>
+            <div class="lbl">获赞</div>
+          </div>
+          <div class="ap-stat">
+            <div class="num">${notes.length}</div>
+            <div class="lbl">已抓帖子</div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="view-toolbar" id="author-note-toolbar">
+      <span class="note-count">${notes.length} 条帖子</span>
+      <div class="view-toggle">
+        <button class="view-btn ${noteViewMode === 'grid' ? 'active' : ''}"
+                onclick="switchView('grid')" title="卡片视图">⊞</button>
+        <button class="view-btn ${noteViewMode === 'table' ? 'active' : ''}"
+                onclick="switchView('table')" title="表格视图">☰</button>
+      </div>
+    </div>
+    <div id="note-container"></div>`;
+
+  currentNotes = notes;
+  noteViewMode === 'table' ? renderTableView() : renderGridView();
 }
 
 /* ── carousel controls ── */

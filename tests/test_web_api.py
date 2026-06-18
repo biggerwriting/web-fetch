@@ -110,3 +110,32 @@ def test_index_html():
     resp = client.get("/")
     assert resp.status_code == 200
     assert "text/html" in resp.headers["content-type"]
+
+
+def test_get_authors():
+    resp = client.get("/api/authors")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert isinstance(data, list)
+    # The seeded author (user001, fans=999) should be present
+    assert any(a["user_id"] == "user001" for a in data)
+    author = next(a for a in data if a["user_id"] == "user001")
+    assert "nickname" in author
+    assert "fans" in author
+    assert "note_count" in author
+
+
+def test_get_author_detail():
+    resp = client.get("/api/author/user001")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["author"]["nickname"] == "测试作者"
+    assert data["author"]["fans"] == 999
+    assert isinstance(data["notes"], list)
+    # The seeded note001 should appear under this author
+    assert any(n["note_id"] == "note001" for n in data["notes"])
+
+
+def test_get_author_not_found():
+    resp = client.get("/api/author/nonexistent_user")
+    assert resp.status_code == 404
