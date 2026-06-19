@@ -67,9 +67,14 @@ function extractNotes(data) {
 
     // Counts
     const interact = card.interact_info || {};
-    const likes    = parseCount(interact.liked_count    || interact.like_count);
-    const collects = parseCount(interact.collected_count || interact.collect_count);
-    const comments = parseCount(interact.comment_count  || interact.comments_count);
+    // Key-safe count extraction — mirrors Python _take_count: checks key existence, not value truthiness
+    const _get = (obj, ...keys) => {
+      for (const k of keys) if (k in obj) return obj[k];
+      return undefined;
+    };
+    const likes    = parseCount(_get(interact, 'liked_count',     'like_count'));
+    const collects = parseCount(_get(interact, 'collected_count', 'collect_count'));
+    const comments = parseCount(_get(interact, 'comment_count',   'comments_count'));
 
     // Author
     const user = card.user || {};
