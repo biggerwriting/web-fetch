@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>每日回顾</title>
+  <style>
+    :root {
+      --bg: #0f0f0f; --surface: #1a1a1a; --surface2: #242424;
+      --border: #2e2e2e; --text: #e8e8e8; --dim: #888;
+      --accent: #ff2d55; --accent-dim: rgba(255,45,85,.15);
+      --green: #4caf50; --green-dim: rgba(76,175,80,.12);
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { background: var(--bg); color: var(--text);
+           font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+           min-height: 100vh; }
+
+    /* ── header ── */
+    header { padding: 14px 24px; border-bottom: 1px solid var(--border);
+             display: flex; align-items: center; gap: 16px; position: sticky;
+             top: 0; background: var(--bg); z-index: 50; flex-wrap: wrap; }
+    header h1 { font-size: 15px; font-weight: 600; }
+    #date-picker { background: var(--surface); border: 1px solid var(--border);
+                   color: var(--text); padding: 5px 10px; border-radius: 6px;
+                   font-size: 13px; cursor: pointer; }
+    #total-badge { font-size: 12px; color: var(--dim); margin-left: auto; }
+
+    /* ── tabs ── */
+    .tabs { display: flex; gap: 6px; padding: 12px 24px;
+            border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+    .tab { padding: 5px 14px; border-radius: 20px; font-size: 12px;
+           cursor: pointer; border: 1px solid var(--border);
+           background: transparent; color: var(--dim); transition: all .15s; }
+    .tab.active { background: var(--accent); border-color: var(--accent);
+                  color: #fff; }
+    .tab:hover:not(.active) { border-color: var(--accent); color: var(--accent); }
+
+    /* ── main ── */
+    main { padding: 20px 24px; max-width: 1100px; margin: 0 auto; }
+    .empty { text-align: center; padding: 80px 0; color: var(--dim); font-size: 14px; }
+
+    /* ── bulk actions bar ── */
+    .bulk-bar { display: flex; align-items: center; gap: 10px;
+                margin-bottom: 16px; flex-wrap: wrap; }
+    .btn { padding: 7px 14px; border-radius: 6px; font-size: 12px;
+           cursor: pointer; border: 1px solid var(--border);
+           background: var(--surface); color: var(--dim); transition: all .15s; }
+    .btn:hover { border-color: var(--accent); color: var(--accent); }
+    .btn.danger:hover { border-color: #f44336; color: #f44336; }
+    #bulk-count { font-size: 12px; color: var(--dim); }
+
+    /* ── card grid ── */
+    .card-grid { display: grid;
+                 grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+                 gap: 14px; }
+
+    /* ── capture card ── */
+    .card { background: var(--surface); border-radius: 10px;
+            border: 1px solid var(--border); overflow: hidden;
+            transition: border-color .15s; position: relative; }
+    .card:hover { border-color: #444; }
+    .card.starred { border-color: #f5a623; }
+    .card.deleted { opacity: .4; pointer-events: none; }
+
+    .card-img { width: 100%; height: 140px; object-fit: cover;
+                background: var(--surface2); display: block; }
+    .card-body { padding: 10px 12px 12px; }
+
+    .card-platform { display: inline-block; font-size: 10px; padding: 2px 7px;
+                     border-radius: 10px; margin-bottom: 6px; font-weight: 600; }
+    .platform-xhs { background: var(--accent-dim); color: var(--accent); }
+    .platform-web { background: var(--green-dim); color: var(--green); }
+
+    .card-title { font-size: 13px; font-weight: 500; line-height: 1.45;
+                  margin-bottom: 6px; display: -webkit-box;
+                  -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+                  overflow: hidden; }
+    .card-title a { color: inherit; text-decoration: none; }
+    .card-title a:hover { color: var(--accent); }
+
+    .card-meta { font-size: 11px; color: var(--dim); margin-bottom: 8px;
+                 line-height: 1.5; }
+
+    .card-actions { display: flex; gap: 8px; }
+    .action-btn { flex: 1; padding: 5px 0; border-radius: 5px; font-size: 11px;
+                  cursor: pointer; border: 1px solid var(--border);
+                  background: transparent; color: var(--dim); transition: all .15s; }
+    .action-btn:hover { border-color: var(--accent); color: var(--accent); }
+    .action-btn.star-active { border-color: #f5a623; color: #f5a623; }
+    .action-btn.del-btn:hover { border-color: #f44336; color: #f44336; }
+
+    /* ── undo toast ── */
+    #undo-toast { position: fixed; bottom: 20px; left: 50%;
+                  transform: translateX(-50%); background: var(--surface2);
+                  border: 1px solid var(--border); border-radius: 8px;
+                  padding: 10px 20px; font-size: 13px; display: none;
+                  align-items: center; gap: 12px; z-index: 999;
+                  box-shadow: 0 4px 20px rgba(0,0,0,.5); }
+    #undo-toast.show { display: flex; }
+    #undo-btn { color: var(--accent); cursor: pointer; font-weight: 600; }
+    #undo-btn:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+
+<header>
+  <h1>📚 每日回顾</h1>
+  <select id="date-picker"></select>
+  <span id="total-badge">共 0 条</span>
+</header>
+
+<div class="tabs" id="tabs">
+  <button class="tab active" data-platform="all">全部</button>
+  <button class="tab" data-platform="xhs">小红书</button>
+  <button class="tab" data-platform="web">其他网页</button>
+</div>
+
+<main>
+  <div class="bulk-bar">
+    <button class="btn danger" id="clear-btn">清除今日未标星内容</button>
+    <span id="bulk-count"></span>
+  </div>
+  <div id="card-grid" class="card-grid">
+    <div class="empty">加载中…</div>
+  </div>
+</main>
+
+<div id="undo-toast">
+  <span id="undo-msg">已删除</span>
+  <span id="undo-btn">撤销</span>
+</div>
+
+<script>
+const API = '/api';
+let allCaptures = [];
+let activeTab = 'all';
+let undoTimer = null;
+let pendingDeleteId = null;
+
+// ── init ──────────────────────────────────────────────────────────────────────
+
+async function init() {
+  await loadHistoryDates();
+  const today = new Date().toISOString().slice(0, 10);
+  // date-picker may already have today from loadHistoryDates; set value then load
+  const sel = document.getElementById('date-picker');
+  if (sel.value !== today) sel.value = today;
+  await loadCaptures(today);
+}
+
+async function loadHistoryDates() {
+  try {
+    const dates = await apiFetch('/review/history');
+    const sel = document.getElementById('date-picker');
+    const today = new Date().toISOString().slice(0, 10);
+    const all = dates.includes(today) ? dates : [today, ...dates];
+    sel.innerHTML = all.map(d =>
+      `<option value="${d}">${d}</option>`
+    ).join('');
+    sel.addEventListener('change', e => loadCaptures(e.target.value));
+  } catch (_e) {}
+}
+
+async function loadCaptures(date) {
+  try {
+    allCaptures = await apiFetch(`/review/daily?date=${encodeURIComponent(date)}`);
+    document.getElementById('total-badge').textContent = `共 ${allCaptures.length} 条`;
+    renderGrid();
+  } catch (_e) {
+    document.getElementById('card-grid').innerHTML =
+      '<div class="empty">无法连接本地服务，请确保 uvicorn 在运行</div>';
+  }
+}
+
+// ── render ────────────────────────────────────────────────────────────────────
+
+function renderGrid() {
+  const filtered = activeTab === 'all'
+    ? allCaptures
+    : allCaptures.filter(c => c.platform === activeTab);
+
+  const grid = document.getElementById('card-grid');
+  if (filtered.length === 0) {
+    grid.innerHTML = '<div class="empty">暂无记录</div>';
+    return;
+  }
+  grid.innerHTML = filtered.map(cardHTML).join('');
+  attachCardEvents();
+}
+
+function cardHTML(c) {
+  const pd = c.platform_detail || {};
+  const isXhs = c.platform === 'xhs';
+  const images = isXhs ? (pd.images || []) : [];
+  const imgSrc = images[0] || pd.og_image || '';
+
+  let hostname = '';
+  try { hostname = new URL(c.url).hostname; } catch (_) { hostname = c.url || ''; }
+
+  const meta = isXhs
+    ? `👤 ${esc(pd.author_name || '—')} · ❤️ ${fmt(pd.likes)} · ⭐ ${fmt(pd.collects)}`
+    : esc(hostname);
+
+  const time = (c.captured_at || '').slice(11, 16);
+
+  return `
+    <div class="card ${c.is_starred ? 'starred' : ''}" data-id="${c.id}">
+      ${imgSrc ? `<img class="card-img" src="${esc(imgSrc)}" loading="lazy" onerror="this.remove()">` : ''}
+      <div class="card-body">
+        <span class="card-platform platform-${esc(c.platform)}">
+          ${isXhs ? '小红书' : '网页'}
+        </span>
+        <div class="card-title">
+          <a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.title || c.url)}</a>
+        </div>
+        <div class="card-meta">${meta} · ${time}</div>
+        <div class="card-actions">
+          <button class="action-btn star-btn ${c.is_starred ? 'star-active' : ''}"
+                  data-id="${c.id}" data-starred="${c.is_starred ? 'true' : 'false'}">
+            ${c.is_starred ? '★ 已标星' : '☆ 标星'}
+          </button>
+          <button class="action-btn del-btn" data-id="${c.id}">🗑 删除</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+function attachCardEvents() {
+  document.querySelectorAll('.star-btn').forEach(btn => {
+    btn.addEventListener('click', async e => {
+      e.stopPropagation();
+      const id = Number(btn.dataset.id);
+      const nowStarred = btn.dataset.starred === 'true';
+      try {
+        await apiFetch(`/captures/${id}`, 'PATCH', { is_starred: !nowStarred });
+        const cap = allCaptures.find(c => c.id === id);
+        if (cap) cap.is_starred = !nowStarred;
+        renderGrid();
+      } catch (_e) {}
+    });
+  });
+
+  document.querySelectorAll('.del-btn').forEach(btn => {
+    btn.addEventListener('click', async e => {
+      e.stopPropagation();
+      const id = Number(btn.dataset.id);
+      try {
+        await apiFetch(`/captures/${id}`, 'DELETE');
+        pendingDeleteId = id;
+        allCaptures = allCaptures.filter(c => c.id !== id);
+        document.getElementById('total-badge').textContent = `共 ${allCaptures.length} 条`;
+        renderGrid();
+        showUndo('已删除 1 条', () => {
+          // Undo: re-fetch current date to restore from server
+          loadCaptures(document.getElementById('date-picker').value);
+        });
+      } catch (_e) {}
+    });
+  });
+}
+
+// ── tabs ──────────────────────────────────────────────────────────────────────
+
+document.getElementById('tabs').addEventListener('click', e => {
+  const btn = e.target.closest('.tab');
+  if (!btn) return;
+  document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+  btn.classList.add('active');
+  activeTab = btn.dataset.platform;
+  renderGrid();
+});
+
+// ── bulk clear ────────────────────────────────────────────────────────────────
+
+document.getElementById('clear-btn').addEventListener('click', async () => {
+  const unstarred = allCaptures.filter(c => !c.is_starred).map(c => c.id);
+  if (unstarred.length === 0) return;
+  if (!confirm(`清除今日 ${unstarred.length} 条未标星内容？`)) return;
+  try {
+    await apiFetch('/captures/bulk-delete', 'POST', { ids: unstarred });
+    allCaptures = allCaptures.filter(c => c.is_starred);
+    renderGrid();
+    document.getElementById('total-badge').textContent = `共 ${allCaptures.length} 条`;
+  } catch (_e) {}
+});
+
+// ── undo toast ────────────────────────────────────────────────────────────────
+
+function showUndo(msg, onUndo) {
+  clearTimeout(undoTimer);
+  document.getElementById('undo-msg').textContent = msg;
+  const toast = document.getElementById('undo-toast');
+  toast.classList.add('show');
+  const undoBtn = document.getElementById('undo-btn');
+  undoBtn.onclick = () => {
+    clearTimeout(undoTimer);
+    toast.classList.remove('show');
+    onUndo();
+  };
+  undoTimer = setTimeout(() => toast.classList.remove('show'), 4000);
+}
+
+// ── helpers ───────────────────────────────────────────────────────────────────
+
+async function apiFetch(path, method = 'GET', body = null) {
+  const opts = { method, headers: {} };
+  if (body) {
+    opts.headers['Content-Type'] = 'application/json';
+    opts.body = JSON.stringify(body);
+  }
+  const resp = await fetch(API + path, opts);
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  return resp.json();
+}
+
+function fmt(n) {
+  if (n == null) return '0';
+  if (n >= 10000) return (n / 10000).toFixed(1) + '万';
+  return String(n);
+}
+
+function esc(s) {
+  return String(s || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+init();
+</script>
+</body>
+</html>
