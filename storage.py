@@ -549,7 +549,8 @@ def get_all_authors() -> list[dict]:
         rows = conn.execute(
             """
             SELECT a.user_id, a.nickname, a.avatar_url, a.bio,
-                   a.fans, a.following, a.likes_received, a.fetched_at,
+                   a.fans, a.following, a.likes_received, a.likes_fans_ratio,
+                   a.fetched_at,
                    COUNT(n.note_id) AS note_count
             FROM   authors a
             LEFT   JOIN notes n
@@ -603,3 +604,262 @@ def get_author_notes(user_id: str) -> dict:
         notes.append(n)
 
     return {"author": author, "notes": notes}
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Browser Capture — 被动浏览采集
+# ═══════════════════════════════════════════════════════════════════════════════
+
+def _init_capture_tables() -> None:
+    """Create capture tables if they don't exist."""
+    with _connect() as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS captures (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                url         TEXT    NOT NULL,
+                platform    TEXT    NOT NULL,
+                page_type   TEXT,
+                title       TEXT,
+                summary     TEXT,
+                captured_at TEXT    NOT NULL,
+                is_starred  INTEGER DEFAULT 0,
+                is_deleted  INTEGER DEFAULT 0,
+                raw_json    TEXT,
+                UNIQUE(url, platform)
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS xhs_notes_capture (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                capture_id  INTEGER REFERENCES captures(id) ON DELETE CASCADE,
+                note_id     TEXT,
+                author_name TEXT,
+                author_id   TEXT,
+                likes       INTEGER DEFAULT 0,
+                collects    INTEGER DEFAULT 0,
+                comments    INTEGER DEFAULT 0,
+                tags        TEXT,
+                images      TEXT,
+                video_url   TEXT
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS web_pages_capture (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                capture_id  INTEGER REFERENCES captures(id) ON DELETE CASCADE,
+                og_image    TEXT,
+                main_text   TEXT
+            )
+        """)
+
+
+def save_capture(data: dict) -> dict:
+    """
+    Save one captured page.  Returns {"id": N, "status": "saved"|"duplicate"}.
+
+    data keys:
+        url, platform, page_type, title, summary, raw_json,
+        platform_data (dict — fields depend on platform)
+    """
+    _init_capture_tables()
+    from datetime import datetime
+    captured_at = datetime.now().isoformat(timespec="seconds")
+
+    try:
+        with _connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO captures
+                    (url, platform, page_type, title, summary, captured_at, raw_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    data["url"],
+                    data["platform"],
+                    data.get("page_type", "page"),
+                    data.get("title", ""),
+                    data.get("summary", ""),
+                    captured_at,
+                    json.dumps(data.get("raw_json") or {}, ensure_ascii=False),
+                ),
+            )
+            capture_id = cur.lastrowid
+    except sqlite3.IntegrityError:
+        # UNIQUE(url, platform) violation → duplicate
+        return {"id": None, "status": "duplicate"}
+
+    pd = data.get("platform_data") or {}
+    with _connect() as conn:
+        if data["platform"] == "xhs":
+            conn.execute(
+                """
+                INSERT INTO xhs_notes_capture
+                    (capture_id, note_id, author_name, author_id,
+                     likes, collects, comments, tags, images, video_url)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    capture_id,
+                    pd.get("note_id", ""),
+                    pd.get("author_name", ""),
+                    pd.get("author_id", ""),
+                    pd.get("likes", 0),
+                    pd.get("collects", 0),
+                    pd.get("comments", 0),
+                    json.dumps(pd.get("tags") or [], ensure_ascii=False),
+                    json.dumps(pd.get("images") or [], ensure_ascii=False),
+                    pd.get("video_url"),
+                ),
+            )
+        else:
+            conn.execute(
+                """
+                INSERT INTO web_pages_capture (capture_id, og_image, main_text)
+                VALUES (?, ?, ?)
+                """,
+                (
+                    capture_id,
+                    pd.get("og_image", ""),
+                    (pd.get("main_text") or "")[:2000],
+                ),
+            )
+
+    return {"id": capture_id, "status": "saved"}
+
+
+def batch_save_captures(items: list[dict]) -> dict:
+    """Bulk save up to 50 captures. Returns {"saved": N, "duplicates": M}."""
+    saved = 0
+    duplicates = 0
+    for item in items[:50]:
+        result = save_capture(item)
+        if result["status"] == "saved":
+            saved += 1
+        else:
+            duplicates += 1
+    return {"saved": saved, "duplicates": duplicates}
+
+
+def get_daily_captures(date_str: str) -> list[dict]:
+    """
+    Return all non-deleted captures for a given date (YYYY-MM-DD),
+    newest first.  Each record includes platform_detail from the
+    corresponding child table.
+    """
+    _init_capture_tables()
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, url, platform, page_type, title, summary,
+                   captured_at, is_starred
+            FROM captures
+            WHERE captured_at LIKE ?
+              AND is_deleted = 0
+            ORDER BY captured_at DESC
+            """,
+            (f"{date_str}%",),
+        ).fetchall()
+
+    result = []
+    for row in rows:
+        record = dict(row)
+        capture_id = record["id"]
+        platform = record["platform"]
+
+        # Attach platform-specific detail
+        with _connect() as conn:
+            if platform == "xhs":
+                detail = conn.execute(
+                    "SELECT * FROM xhs_notes_capture WHERE capture_id=?",
+                    (capture_id,),
+                ).fetchone()
+                if detail:
+                    d = dict(detail)
+                    d["tags"] = json.loads(d.get("tags") or "[]")
+                    d["images"] = json.loads(d.get("images") or "[]")
+                    record["platform_detail"] = d
+                else:
+                    record["platform_detail"] = {}
+            else:
+                detail = conn.execute(
+                    "SELECT * FROM web_pages_capture WHERE capture_id=?",
+                    (capture_id,),
+                ).fetchone()
+                record["platform_detail"] = dict(detail) if detail else {}
+
+        result.append(record)
+    return result
+
+
+def get_capture_history_dates() -> list[str]:
+    """Return distinct dates (YYYY-MM-DD) that have at least one capture, newest first."""
+    _init_capture_tables()
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT DISTINCT substr(captured_at, 1, 10) AS d
+            FROM captures
+            WHERE is_deleted = 0
+            ORDER BY d DESC
+            """
+        ).fetchall()
+    return [row["d"] for row in rows]
+
+
+def star_capture(capture_id: int, starred: bool) -> None:
+    """Set or unset the star on a capture."""
+    _init_capture_tables()
+    with _connect() as conn:
+        conn.execute(
+            "UPDATE captures SET is_starred=? WHERE id=?",
+            (1 if starred else 0, capture_id),
+        )
+
+
+def delete_capture(capture_id: int) -> None:
+    """Soft-delete a capture (sets is_deleted=1)."""
+    _init_capture_tables()
+    with _connect() as conn:
+        conn.execute(
+            "UPDATE captures SET is_deleted=1 WHERE id=?",
+            (capture_id,),
+        )
+
+
+def bulk_delete_captures(ids: list[int]) -> None:
+    """Soft-delete multiple captures."""
+    if not ids:
+        return
+    _init_capture_tables()
+    placeholders = ",".join("?" * len(ids))
+    with _connect() as conn:
+        conn.execute(
+            f"UPDATE captures SET is_deleted=1 WHERE id IN ({placeholders})",
+            ids,
+        )
+
+
+def cleanup_old_captures() -> None:
+    """
+    Hard-delete captures that are:
+    - NOT starred
+    - is_deleted=1 for more than 7 days, OR
+    - is_deleted=0 but older than 30 days
+    """
+    _init_capture_tables()
+    from datetime import datetime, timedelta
+    cutoff_normal = (datetime.now() - timedelta(days=30)).isoformat()
+    cutoff_deleted = (datetime.now() - timedelta(days=7)).isoformat()
+    with _connect() as conn:
+        conn.execute(
+            """
+            DELETE FROM captures
+            WHERE is_starred = 0
+              AND (
+                (is_deleted = 0 AND captured_at < ?)
+                OR
+                (is_deleted = 1 AND captured_at < ?)
+              )
+            """,
+            (cutoff_normal, cutoff_deleted),
+        )
