@@ -1,0 +1,53 @@
+{
+  "manifest_version": 3,
+  "name": "Web Capture",
+  "version": "1.0.0",
+  "description": "被动采集浏览内容到本地知识库",
+
+  "permissions": [
+    "storage",
+    "tabs",
+    "activeTab"
+  ],
+
+  "host_permissions": [
+    "*://*.xiaohongshu.com/*",
+    "*://*.*/*"
+  ],
+
+  "background": {
+    "service_worker": "background/service-worker.js"
+  },
+
+  "content_scripts": [
+    {
+      "matches": ["*://*.xiaohongshu.com/*"],
+      "js": ["content/xhs-main.js"],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["*://*.xiaohongshu.com/*"],
+      "js": ["content/xhs-bridge.js"],
+      "world": "ISOLATED",
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "*://*/*",
+        "file:///*"
+      ],
+      "exclude_matches": [
+        "*://*.xiaohongshu.com/*"
+      ],
+      "js": ["content/generic.js"],
+      "world": "ISOLATED",
+      "run_at": "document_idle"
+    }
+  ],
+
+  "action": {
+    "default_popup": "popup/popup.html",
+    "default_title": "Web Capture"
+  }
+}
