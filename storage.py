@@ -549,8 +549,7 @@ def get_all_authors() -> list[dict]:
         rows = conn.execute(
             """
             SELECT a.user_id, a.nickname, a.avatar_url, a.bio,
-                   a.fans, a.following, a.likes_received, a.likes_fans_ratio,
-                   a.fetched_at,
+                   a.fans, a.following, a.likes_received, a.fetched_at,
                    COUNT(n.note_id) AS note_count
             FROM   authors a
             LEFT   JOIN notes n
@@ -845,6 +844,9 @@ def cleanup_old_captures() -> None:
     - NOT starred
     - is_deleted=1 for more than 7 days, OR
     - is_deleted=0 but older than 30 days
+
+    Note: deletion age is approximated by capture age since there is no
+    `deleted_at` column.
     """
     _init_capture_tables()
     from datetime import datetime, timedelta

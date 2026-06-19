@@ -57,6 +57,7 @@ def test_save_capture_duplicate_returns_duplicate():
     storage.save_capture(data)
     result = storage.save_capture(data)  # second time
     assert result["status"] == "duplicate"
+    assert result["id"] is None
 
 
 def test_save_capture_web_page():
@@ -78,16 +79,43 @@ def test_save_capture_web_page():
 
 # ─── get_daily_captures ──────────────────────────────────────────────────────
 
+def _insert_daily_captures_fixtures():
+    """Insert two records needed by daily-captures tests (idempotent via duplicate handling)."""
+    storage.save_capture({
+        "url": "https://example.com/daily-xhs-fixture",
+        "platform": "xhs",
+        "page_type": "note",
+        "title": "每日测试笔记",
+        "summary": "",
+        "raw_json": {},
+        "platform_data": {
+            "note_id": "daily_fixture_note", "author_name": "B", "author_id": "u2",
+            "likes": 1, "collects": 0, "comments": 0,
+            "tags": [], "images": [], "video_url": None,
+        },
+    })
+    storage.save_capture({
+        "url": "https://example.com/daily-web-fixture",
+        "platform": "web",
+        "page_type": "page",
+        "title": "每日测试网页",
+        "summary": "",
+        "raw_json": {},
+        "platform_data": {"og_image": "", "main_text": ""},
+    })
+
+
 def test_get_daily_captures_returns_todays_records():
+    _insert_daily_captures_fixtures()
     from datetime import date
     today = date.today().isoformat()
     records = storage.get_daily_captures(today)
-    # We saved 2 non-duplicate records above (note001, web page)
     assert isinstance(records, list)
     assert len(records) >= 2
 
 
 def test_get_daily_captures_fields():
+    _insert_daily_captures_fixtures()
     from datetime import date
     today = date.today().isoformat()
     records = storage.get_daily_captures(today)
@@ -166,6 +194,41 @@ def test_get_capture_history_dates():
 
 
 # ─── cleanup ─────────────────────────────────────────────────────────────────
+
+def test_cleanup_deletes_old_unstarred():
+    """Unstarred records older than 30 days are hard-deleted by cleanup."""
+    from datetime import datetime, timedelta, date
+
+    data = {
+        "url": "https://example.com/old-unstarred",
+        "platform": "web",
+        "page_type": "page",
+        "title": "旧未标星",
+        "summary": "",
+        "raw_json": {},
+        "platform_data": {"og_image": "", "main_text": ""},
+    }
+    r = storage.save_capture(data)
+    assert r["status"] == "saved"
+    capture_id = r["id"]
+
+    # Backdate captured_at to 40 days ago so it falls outside the 30-day window
+    old_date = (datetime.now() - timedelta(days=40)).isoformat()
+    with storage._connect() as conn:
+        conn.execute(
+            "UPDATE captures SET captured_at=? WHERE id=?",
+            (old_date, capture_id),
+        )
+
+    storage.cleanup_old_captures()
+
+    # Record must be hard-deleted (no longer in DB)
+    with storage._connect() as conn:
+        row = conn.execute(
+            "SELECT id FROM captures WHERE id=?", (capture_id,)
+        ).fetchone()
+    assert row is None, "old unstarred capture should be hard-deleted"
+
 
 def test_cleanup_does_not_delete_starred():
     """Starred records survive cleanup even if old."""
