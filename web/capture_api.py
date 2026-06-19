@@ -20,7 +20,7 @@ if str(_ROOT) not in sys.path:
 
 import storage
 from datetime import date as _date
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 from pydantic import BaseModel
 from typing import Any, Optional
 
