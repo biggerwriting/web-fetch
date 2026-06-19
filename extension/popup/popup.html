@@ -2,29 +2,36 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Web Capture</title>
   <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      width: 280px;
+      width: 220px;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      background: #0f0f0f;
+      color: #e8e8e8;
       padding: 16px;
-      margin: 0;
-      color: #333;
     }
-    h1 {
-      font-size: 16px;
-      margin: 0 0 12px;
-    }
-    p {
-      font-size: 13px;
-      color: #666;
-      margin: 0;
-    }
+    h1 { font-size: 13px; font-weight: 600; margin-bottom: 12px; color: #ff2d55; }
+    .row { display: flex; justify-content: space-between; font-size: 12px;
+           margin-bottom: 8px; color: #aaa; }
+    .row span:last-child { color: #e8e8e8; font-weight: 500; }
+    .status { font-size: 11px; margin-top: 12px; padding: 6px 10px;
+              border-radius: 6px; text-align: center; }
+    .status.ok  { background: #1a2a1a; color: #4caf50; }
+    .status.err { background: #2a1a1a; color: #f44336; }
+    a { display: block; margin-top: 12px; text-align: center;
+        font-size: 11px; color: #ff2d55; text-decoration: none; }
+    a:hover { text-decoration: underline; }
   </style>
 </head>
 <body>
   <h1>Web Capture</h1>
-  <p>被动采集浏览内容到本地知识库。<br>浏览页面时自动采集，无需手动操作。</p>
+  <div class="row"><span>今日采集</span><span id="today-count">—</span></div>
+  <div class="row"><span>待同步</span><span id="queue-count">—</span></div>
+  <div id="status" class="status">检查中...</div>
+  <a id="review-link" href="http://localhost:8765/review" target="_blank">
+    打开每日回顾 →
+  </a>
+  <script src="popup.js"></script>
 </body>
 </html>
