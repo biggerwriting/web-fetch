@@ -14,8 +14,8 @@ const MAX_QUEUE = 500;
 
 // ── startup: flush any offline queue ─────────────────────────────────────────
 
-self.addEventListener('activate', () => {
-  flushQueue();
+self.addEventListener('activate', (event) => {
+  event.waitUntil(flushQueue());
 });
 
 // ── message handler ───────────────────────────────────────────────────────────
@@ -26,14 +26,16 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   // XHS: msg.notes is an array of note objects
   if (msg.platform === 'xhs' && Array.isArray(msg.notes)) {
     Promise.all(msg.notes.map(note => sendCapture(noteToPayload(note))))
-      .then(() => sendResponse({ ok: true }));
+      .then(() => sendResponse({ ok: true }))
+      .catch(() => sendResponse({ ok: false }));
     return true; // keep channel open for async response
   }
 
   // Generic web page
   if (msg.platform === 'web') {
     sendCapture(webToPayload(msg))
-      .then(() => sendResponse({ ok: true }));
+      .then(() => sendResponse({ ok: true }))
+      .catch(() => sendResponse({ ok: false }));
     return true;
   }
 
