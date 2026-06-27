@@ -7,6 +7,43 @@
  *   edith.xiaohongshu.com/api/sns/web/v1/homefeed        (homepage feed)
  */
 
+// ── 图片 blob 缓存 ────────────────────────────────────────────────────────────
+
+// Map: image CDN URL → note_id（等待浏览器加载后发送 blob）
+const pendingImageUrls = new Map();
+
+// 监听浏览器实际加载的图片资源条目
+const _imgObserver = new PerformanceObserver((list) => {
+  for (const entry of list.getEntries()) {
+    if (entry.initiatorType !== 'img') continue;
+    const url = entry.name;
+    if (!pendingImageUrls.has(url)) continue;
+
+    const note_id = pendingImageUrls.get(url);
+    pendingImageUrls.delete(url);
+
+    // 图片已在浏览器 HTTP 缓存，用 force-cache 读取，不发新 CDN 请求
+    fetch(url, { cache: 'force-cache' })
+      .then(r => r.blob())
+      .then(blob => new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onloadend = () => resolve(reader.result); // "data:image/...;base64,..."
+        reader.onerror = reject;
+        reader.readAsDataURL(blob);
+      }))
+      .then(dataUrl => {
+        window.postMessage(
+          { __xhsImgBlob: true, url, note_id, data: dataUrl },
+          '*'
+        );
+      })
+      .catch(() => {}); // CORS 失败或其他错误：静默跳过
+  }
+});
+_imgObserver.observe({ type: 'resource', buffered: true });
+
+// ─────────────────────────────────────────────────────────────────────────────
+
 const XHS_API_PATTERNS = [
   '/api/sns/web/v1/search/notes',
   '/api/sns/web/v4/note/feed',
@@ -96,6 +133,12 @@ function extractNotes(data) {
       video_url,
       url: `https://www.xiaohongshu.com/explore/${note_id}`,
     });
+
+    // 把该笔记的图片 URL 加入待观察队列
+    // PerformanceObserver 会在浏览器实际加载图片后触发，届时再读缓存
+    for (const imgUrl of images) {
+      if (imgUrl) pendingImageUrls.set(imgUrl, note_id);
+    }
   }
   return notes;
 }
