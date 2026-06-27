@@ -19,6 +19,7 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 import storage
+import web.image_cache as ic
 from datetime import date as _date
 from fastapi import APIRouter
 from pydantic import BaseModel
@@ -49,6 +50,12 @@ class StarIn(BaseModel):
 
 class BulkDeleteIn(BaseModel):
     ids: list[int]
+
+
+class ImgCacheIn(BaseModel):
+    url: str
+    note_id: str
+    data: str   # base64 data URL: "data:image/jpeg;base64,..."
 
 
 # ── routes ────────────────────────────────────────────────────────────────────
@@ -100,3 +107,18 @@ def bulk_delete(body: BulkDeleteIn) -> dict:
     """Soft-delete multiple captures."""
     storage.bulk_delete_captures(body.ids)
     return {"ok": True}
+
+
+@router.post("/img-cache")
+def post_img_cache(body: ImgCacheIn) -> dict:
+    """Receive a base64-encoded image blob from the extension and cache locally."""
+    try:
+        mime_type, raw_bytes = ic.parse_data_url(body.data)
+    except Exception:
+        return {"filename": "", "status": "error"}
+
+    filename = ic.url_to_filename(body.url, mime_type)
+    is_new = ic.save_image_file(filename, raw_bytes)
+    storage.save_image_cache(body.url, filename)
+
+    return {"filename": filename, "status": "saved" if is_new else "exists"}
