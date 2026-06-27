@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>浏览历史</title>
+  <style>
+    :root {
+      --bg: #0f0f0f; --surface: #1a1a1a; --surface2: #242424;
+      --border: #2e2e2e; --text: #e8e8e8; --dim: #888;
+      --accent: #ff2d55; --accent-dim: rgba(255,45,85,.12);
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { background: var(--bg); color: var(--text);
+           font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+           min-height: 100vh; }
+
+    /* ── header ── */
+    header { padding: 12px 24px; border-bottom: 1px solid var(--border);
+             display: flex; align-items: center; gap: 10px;
+             position: sticky; top: 0; background: var(--bg); z-index: 50; flex-wrap: wrap; }
+    header h1 { font-size: 15px; font-weight: 600; white-space: nowrap; }
+    #search-input { flex: 1; min-width: 160px; background: var(--surface);
+                    border: 1px solid var(--border); color: var(--text);
+                    padding: 6px 12px; border-radius: 6px; font-size: 13px; }
+    #search-input:focus { outline: none; border-color: var(--accent); }
+    #date-input { background: var(--surface); border: 1px solid var(--border);
+                  color: var(--text); padding: 6px 10px; border-radius: 6px; font-size: 13px; }
+    .tabs { display: flex; gap: 4px; }
+    .tab { padding: 5px 14px; border-radius: 20px; font-size: 12px; cursor: pointer;
+           border: 1px solid var(--border); background: transparent; color: var(--dim);
+           transition: all .15s; }
+    .tab.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+    .tab:hover:not(.active) { border-color: var(--accent); color: var(--accent); }
+    #total-badge { font-size: 12px; color: var(--dim); margin-left: auto; white-space: nowrap; }
+
+    /* ── list area ── */
+    main { padding: 16px 24px; max-width: 1100px; margin: 0 auto; }
+    .empty { text-align: center; padding: 80px 0; color: var(--dim); font-size: 14px; }
+
+    /* ── note row ── */
+    .note-row { display: flex; gap: 14px; padding: 12px 8px;
+                border-bottom: 1px solid var(--border); cursor: pointer;
+                border-radius: 8px; transition: background .12s; }
+    .note-row:hover { background: var(--surface); }
+    .note-thumb { width: 80px; height: 80px; object-fit: cover; border-radius: 6px;
+                  background: var(--surface2); flex-shrink: 0; display: block; }
+    .note-thumb-ph { width: 80px; height: 80px; border-radius: 6px;
+                     background: var(--surface2); flex-shrink: 0; }
+    .note-info { flex: 1; min-width: 0; display: flex; flex-direction: column;
+                 justify-content: center; gap: 5px; }
+    .note-title { font-size: 14px; font-weight: 500; line-height: 1.4;
+                  display: -webkit-box; -webkit-line-clamp: 2;
+                  -webkit-box-orient: vertical; overflow: hidden; }
+    .note-meta { font-size: 12px; color: var(--dim); }
+    .note-tags { display: flex; gap: 5px; flex-wrap: wrap; }
+    .note-tag { font-size: 11px; color: var(--accent); background: var(--accent-dim);
+                padding: 1px 7px; border-radius: 10px; }
+    .note-time { font-size: 11px; color: var(--dim); }
+
+    /* ── profile row ── */
+    .profile-row { display: flex; gap: 14px; padding: 12px 8px;
+                   border-bottom: 1px solid var(--border); cursor: pointer;
+                   align-items: center; border-radius: 8px; transition: background .12s; }
+    .profile-row:hover { background: var(--surface); }
+    .profile-avatar { width: 52px; height: 52px; border-radius: 50%; object-fit: cover;
+                      background: var(--surface2); flex-shrink: 0; }
+    .profile-info { flex: 1; }
+    .profile-name { font-size: 14px; font-weight: 500; }
+    .profile-meta { font-size: 12px; color: var(--dim); margin-top: 3px; }
+
+    /* ── load more ── */
+    #load-more-btn { display: block; margin: 20px auto; padding: 8px 28px;
+                     border-radius: 6px; font-size: 13px; cursor: pointer;
+                     border: 1px solid var(--border); background: var(--surface);
+                     color: var(--dim); transition: all .15s; }
+    #load-more-btn:hover { border-color: var(--accent); color: var(--accent); }
+
+    /* ── modal overlay ── */
+    #modal-overlay { display: none; position: fixed; inset: 0;
+                     background: rgba(0,0,0,.8); z-index: 200;
+                     align-items: center; justify-content: center; padding: 20px; }
+    #modal-overlay.open { display: flex; }
+    #modal-box { background: var(--surface); border-radius: 12px;
+                 width: 100%; max-width: 700px; max-height: 90vh;
+                 overflow-y: auto; padding: 24px; position: relative;
+                 scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
+
+    /* ── modal header ── */
+    #modal-close { position: absolute; top: 14px; right: 16px;
+                   font-size: 20px; cursor: pointer; color: var(--dim);
+                   background: none; border: none; line-height: 1; }
+    #modal-close:hover { color: var(--text); }
+
+    /* ── image gallery ── */
+    .gallery { margin-bottom: 20px; }
+    .gallery-track { display: flex; gap: 8px; overflow-x: auto; scroll-snap-type: x mandatory;
+                     scrollbar-width: thin; scrollbar-color: var(--border) transparent;
+                     padding-bottom: 4px; }
+    .gallery-img { width: 280px; height: 280px; object-fit: cover; border-radius: 8px;
+                   flex-shrink: 0; scroll-snap-align: start; }
+    .gallery-single { width: 100%; max-height: 400px; object-fit: contain; border-radius: 8px; }
+
+    /* ── modal content ── */
+    .modal-title { font-size: 18px; font-weight: 600; line-height: 1.4; margin-bottom: 10px; }
+    .modal-meta { font-size: 13px; color: var(--dim); line-height: 1.8; margin-bottom: 10px; }
+    .modal-tags { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 18px; }
+    .modal-divider { font-size: 11px; font-weight: 600; color: var(--dim);
+                     text-transform: uppercase; letter-spacing: .08em;
+                     border-top: 1px solid var(--border); padding-top: 14px; margin-bottom: 12px; }
+    .modal-content { font-size: 14px; line-height: 1.85; white-space: pre-wrap;
+                     color: var(--text); margin-bottom: 24px; }
+    .comment-item { padding: 10px 0; border-bottom: 1px solid var(--border); }
+    .comment-author { font-size: 12px; font-weight: 600; color: var(--accent); margin-bottom: 3px; }
+    .comment-text { font-size: 13px; line-height: 1.6; }
+    .comment-likes { font-size: 11px; color: var(--dim); margin-top: 3px; }
+
+    /* ── profile modal ── */
+    .pm-header { display: flex; gap: 16px; align-items: center; margin-bottom: 20px; }
+    .pm-avatar { width: 64px; height: 64px; border-radius: 50%;
+                 object-fit: cover; background: var(--surface2); flex-shrink: 0; }
+    .pm-name { font-size: 18px; font-weight: 600; }
+    .pm-stats { font-size: 13px; color: var(--dim); margin-top: 4px; }
+    .pm-bio { font-size: 13px; color: var(--dim); margin-bottom: 20px;
+              line-height: 1.6; white-space: pre-wrap; }
+    .pm-posts-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 10px; }
+    .pm-post-card { background: var(--surface2); border-radius: 8px; overflow: hidden;
+                    transition: opacity .15s; }
+    .pm-post-card:hover { opacity: .85; }
+    .pm-post-cover { width: 100%; aspect-ratio: 1; object-fit: cover; background: var(--bg); display: block; }
+    .pm-post-cover-ph { width: 100%; aspect-ratio: 1; background: var(--bg); }
+    .pm-post-info { padding: 6px 8px; }
+    .pm-post-title { font-size: 12px; color: var(--text); margin-bottom: 2px;
+                     display: -webkit-box; -webkit-line-clamp: 2;
+                     -webkit-box-orient: vertical; overflow: hidden; line-height: 1.4; }
+    .pm-post-likes { font-size: 11px; color: var(--dim); }
+  </style>
+</head>
+<body>
+
+<header>
+  <h1>📖 浏览历史</h1>
+  <input id="search-input" type="text" placeholder="搜索标题、内容、作者…">
+  <input id="date-input" type="date">
+  <div class="tabs">
+    <button class="tab active" data-tab="notes">帖子</button>
+    <button class="tab" data-tab="profiles">主页</button>
+  </div>
+  <span id="total-badge">共 0 条</span>
+</header>
+
+<main id="main-content">
+  <div class="empty">加载中…</div>
+</main>
+
+<div id="modal-overlay">
+  <div id="modal-box">
+    <button id="modal-close">✕</button>
+    <div id="modal-inner"></div>
+  </div>
+</div>
+
+<script>
+const API = '/api';
+let activeTab  = 'notes';
+let offset     = 0;
+const LIMIT    = 50;
+let searchTimer = null;
+let allLoaded  = false;
+
+// ── init ──────────────────────────────────────────────────────────────────────
+
+function init() {
+  loadNotes();
+
+  document.getElementById('search-input').addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => { offset = 0; allLoaded = false; loadNotes(); }, 300);
+  });
+  document.getElementById('date-input').addEventListener('change', () => {
+    offset = 0; allLoaded = false; loadNotes();
+  });
+  document.querySelectorAll('.tab').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+      btn.classList.add('active');
+      activeTab = btn.dataset.tab;
+      offset = 0; allLoaded = false;
+      activeTab === 'notes' ? loadNotes() : loadProfiles();
+    });
+  });
+
+  document.getElementById('modal-overlay').addEventListener('click', e => {
+    if (e.target === document.getElementById('modal-overlay')) closeModal();
+  });
+  document.getElementById('modal-close').addEventListener('click', closeModal);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
+}
+
+// ── notes tab ─────────────────────────────────────────────────────────────────
+
+async function loadNotes(append = false) {
+  const q    = document.getElementById('search-input').value.trim();
+  const date = document.getElementById('date-input').value;
+  const params = new URLSearchParams({ q, date, limit: LIMIT, offset });
+
+  try {
+    const notes = await apiFetch(`/history/notes?${params}`);
+    if (!append) {
+      renderNoteList(notes);
+    } else {
+      appendNoteRows(notes);
+    }
+    allLoaded = notes.length < LIMIT;
+    updateBadge(document.querySelectorAll('.note-row').length);
+    renderLoadMore();
+  } catch (_) {
+    document.getElementById('main-content').innerHTML =
+      '<div class="empty">无法连接本地服务，请确保后台运行中</div>';
+  }
+}
+
+function renderNoteList(notes) {
+  const main = document.getElementById('main-content');
+  if (notes.length === 0) {
+    main.innerHTML = '<div class="empty">暂无记录</div>';
+    return;
+  }
+  main.innerHTML = notes.map(noteRowHTML).join('');
+  bindNoteRows();
+}
+
+function appendNoteRows(notes) {
+  if (notes.length === 0) return;
+  const btn = document.getElementById('load-more-btn');
+  if (btn) btn.remove();
+  document.getElementById('main-content')
+    .insertAdjacentHTML('beforeend', notes.map(noteRowHTML).join(''));
+  bindNoteRows();
+}
+
+function noteRowHTML(n) {
+  const img = (n.images || [])[0] || '';
+  const thumb = img
+    ? `<img class="note-thumb" src="${esc(img)}" loading="lazy" onerror="this.outerHTML='<div class=note-thumb-ph></div>'">`
+    : `<div class="note-thumb-ph"></div>`;
+  const tags = (n.tags || []).slice(0, 4).map(t =>
+    `<span class="note-tag">${esc(t)}</span>`
+  ).join('');
+  const time = (n.captured_at || '').slice(0, 16).replace('T', ' ');
+  const preview = (n.full_content || '').slice(0, 80).replace(/\n/g, ' ');
+  return `
+    <div class="note-row" data-id="${esc(n.note_id)}">
+      ${thumb}
+      <div class="note-info">
+        <div class="note-title">${esc(n.title || '（无标题）')}</div>
+        ${preview ? `<div class="note-meta" style="display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden;">${esc(preview)}</div>` : ''}
+        <div class="note-meta">
+          👤 ${esc(n.author_name || '—')} · ❤️ ${fmt(n.likes)} · ⭐ ${fmt(n.collects)} · 💬 ${fmt(n.comments_count)}
+        </div>
+        <div class="note-tags">${tags}</div>
+        <div class="note-time">${time}</div>
+      </div>
+    </div>`;
+}
+
+function bindNoteRows() {
+  document.querySelectorAll('.note-row').forEach(row => {
+    row.addEventListener('click', () => openNoteModal(row.dataset.id));
+  });
+}
+
+function renderLoadMore() {
+  const existing = document.getElementById('load-more-btn');
+  if (existing) existing.remove();
+  if (!allLoaded && document.querySelectorAll('.note-row').length > 0) {
+    const btn = document.createElement('button');
+    btn.id = 'load-more-btn';
+    btn.textContent = '加载更多';
+    btn.addEventListener('click', () => { offset += LIMIT; loadNotes(true); });
+    document.getElementById('main-content').appendChild(btn);
+  }
+}
+
+// ── profiles tab ──────────────────────────────────────────────────────────────
+
+async function loadProfiles() {
+  try {
+    const profiles = await apiFetch('/history/profiles');
+    const main = document.getElementById('main-content');
+    if (profiles.length === 0) {
+      main.innerHTML = '<div class="empty">暂无主页记录</div>';
+      updateBadge(0);
+      return;
+    }
+    main.innerHTML = profiles.map(profileRowHTML).join('');
+    updateBadge(profiles.length);
+    document.querySelectorAll('.profile-row').forEach(row => {
+      row.addEventListener('click', () => openProfileModal(row.dataset.id));
+    });
+  } catch (_) {
+    document.getElementById('main-content').innerHTML =
+      '<div class="empty">无法连接本地服务</div>';
+  }
+}
+
+function profileRowHTML(p) {
+  const avatar = p.avatar_url
+    ? `<img class="profile-avatar" src="${esc(p.avatar_url)}" onerror="this.outerHTML='<div class=profile-avatar></div>'">`
+    : `<div class="profile-avatar"></div>`;
+  const time = (p.captured_at || '').slice(0, 10);
+  const postCount = (p.posts || []).length;
+  return `
+    <div class="profile-row" data-id="${esc(p.user_id)}">
+      ${avatar}
+      <div class="profile-info">
+        <div class="profile-name">${esc(p.nickname || p.user_id)}</div>
+        <div class="profile-meta">
+          粉丝 ${fmt(p.fans)} · 关注 ${fmt(p.following)}
+          ${postCount ? ` · ${postCount} 篇帖子` : ''}
+          ${p.bio ? ` · ${esc(p.bio.slice(0, 40))}` : ''}
+          · ${time}
+        </div>
+      </div>
+    </div>`;
+}
+
+// ── note modal ────────────────────────────────────────────────────────────────
+
+async function openNoteModal(note_id) {
+  try {
+    const data    = await apiFetch(`/history/note/${encodeURIComponent(note_id)}`);
+    const note    = data.note || {};
+    const comments = data.comments || [];
+    const images  = note.images || [];
+
+    let galleryHtml = '';
+    if (images.length === 1) {
+      galleryHtml = `<div class="gallery"><img class="gallery-single" src="${esc(images[0])}" loading="lazy"></div>`;
+    } else if (images.length > 1) {
+      galleryHtml = `<div class="gallery"><div class="gallery-track">${
+        images.map(u => `<img class="gallery-img" src="${esc(u)}" loading="lazy">`).join('')
+      }</div></div>`;
+    }
+
+    const tags = (note.tags || []).map(t =>
+      `<span class="note-tag">${esc(t)}</span>`
+    ).join('');
+
+    const commentsHtml = comments.length
+      ? `<div class="modal-divider">💬 评论（${comments.length} 条）</div>` +
+        comments.map(c => `
+          <div class="comment-item">
+            <div class="comment-author">${esc(c.author_name || '匿名')}</div>
+            <div class="comment-text">${esc(c.content)}</div>
+            <div class="comment-likes">❤️ ${fmt(c.likes)}</div>
+          </div>`).join('')
+      : '';
+
+    document.getElementById('modal-inner').innerHTML = `
+      ${galleryHtml}
+      <div class="modal-title">${esc(note.title || '（无标题）')}</div>
+      <div class="modal-meta">
+        👤 ${esc(note.author_name || '—')} · ❤️ ${fmt(note.likes)} · ⭐ ${fmt(note.collects)} · 💬 ${fmt(note.comments_count)}
+      </div>
+      ${tags ? `<div class="modal-tags">${tags}</div>` : ''}
+      ${note.full_content
+        ? `<div class="modal-divider">正文</div>
+           <div class="modal-content">${esc(note.full_content)}</div>`
+        : ''}
+      ${commentsHtml}
+    `;
+    openModal();
+  } catch (_) {}
+}
+
+// ── profile modal ─────────────────────────────────────────────────────────────
+
+async function openProfileModal(user_id) {
+  try {
+    const p     = await apiFetch(`/history/profile/${encodeURIComponent(user_id)}`);
+    const posts = p.posts || [];
+
+    const postsHtml = posts.length
+      ? `<div class="modal-divider">帖子（${posts.length} 篇）</div>
+         <div class="pm-posts-grid">${
+           posts.map(post => `
+             <div class="pm-post-card">
+               ${post.cover_url
+                 ? `<img class="pm-post-cover" src="${esc(post.cover_url)}" loading="lazy">`
+                 : `<div class="pm-post-cover-ph"></div>`}
+               <div class="pm-post-info">
+                 <div class="pm-post-title">${esc(post.title || '无标题')}</div>
+                 <div class="pm-post-likes">❤️ ${fmt(post.likes)}</div>
+               </div>
+             </div>`).join('')
+         }</div>`
+      : `<div class="empty" style="padding:20px 0">暂无帖子记录</div>`;
+
+    document.getElementById('modal-inner').innerHTML = `
+      <div class="pm-header">
+        ${p.avatar_url
+          ? `<img class="pm-avatar" src="${esc(p.avatar_url)}" onerror="this.outerHTML='<div class=pm-avatar></div>'">`
+          : `<div class="pm-avatar"></div>`}
+        <div>
+          <div class="pm-name">${esc(p.nickname || p.user_id)}</div>
+          <div class="pm-stats">粉丝 ${fmt(p.fans)} · 关注 ${fmt(p.following)}</div>
+        </div>
+      </div>
+      ${p.bio ? `<div class="pm-bio">${esc(p.bio)}</div>` : ''}
+      ${postsHtml}
+    `;
+    openModal();
+  } catch (_) {}
+}
+
+// ── modal helpers ─────────────────────────────────────────────────────────────
+
+function openModal()  { document.getElementById('modal-overlay').classList.add('open'); }
+function closeModal() { document.getElementById('modal-overlay').classList.remove('open'); }
+
+// ── utils ─────────────────────────────────────────────────────────────────────
+
+async function apiFetch(path) {
+  const resp = await fetch(API + path);
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  return resp.json();
+}
+
+function updateBadge(n) {
+  document.getElementById('total-badge').textContent = `共 ${n} 条`;
+}
+
+function fmt(n) {
+  if (!n) return '0';
+  if (n >= 10000) return (n / 10000).toFixed(1) + '万';
+  return String(n);
+}
+
+function esc(s) {
+  return String(s || '')
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+init();
+</script>
+</body>
+</html>
