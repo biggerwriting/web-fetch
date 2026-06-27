@@ -53,3 +53,9 @@ def review() -> FileResponse:
 def history() -> FileResponse:
     """Serve the history browser SPA."""
     return FileResponse(str(_STATIC_DIR / "history.html"))
+
+
+@app.get("/users")
+def users() -> FileResponse:
+    """Serve the user profiles page."""
+    return FileResponse(str(_STATIC_DIR / "users.html"))

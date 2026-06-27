@@ -103,6 +103,10 @@ class ProfileIn(BaseModel):
     bio: Optional[str] = ""
     fans: Optional[int] = 0
     following: Optional[int] = 0
+    red_id: Optional[str] = ""
+    ip_location: Optional[str] = ""
+    total_likes: Optional[int] = 0
+    gender: Optional[int] = 0
     posts: Optional[list[Any]] = []
 
 

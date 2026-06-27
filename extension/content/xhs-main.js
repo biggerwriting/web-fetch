@@ -60,12 +60,13 @@ function isXhsApiUrl(url) {
 const XHS_DETAIL_PATTERNS    = ['/api/sns/web/v1/feed', '/api/sns/web/v4/note/detail'];
 const XHS_COMMENT_PATTERNS   = ['/api/sns/web/v2/comment/page', '/api/sns/web/v1/comment/page'];
 const XHS_PROFILE_PATTERNS   = [
-  '/api/sns/web/v1/user/otherinfo',
+  '/api/sns/web/v1/user/otherinfo',   // confirmed from user-xhs.txt
   '/api/sns/web/v2/user/otherinfo',
-  '/api/sns/web/v1/user/detail',
-  '/api/sns/web/v2/user/profile',
 ];
-const XHS_USERPOSTS_PATTERNS = ['/api/sns/web/v2/user/posted', '/api/sns/web/v1/user/posted'];
+const XHS_USERPOSTS_PATTERNS = [
+  '/api/sns/web/v1/user_posted',      // confirmed from user-xhs.txt (underscore, not slash)
+  '/api/sns/web/v2/user/posted',
+];
 
 function isDetailUrl(url)    { return url && XHS_DETAIL_PATTERNS.some(p => url.includes(p)); }
 function isCommentUrl(url)   { return url && XHS_COMMENT_PATTERNS.some(p => url.includes(p)); }
@@ -249,27 +250,40 @@ function extractComments(data, sourceUrl) {
 
 // ── extract user profile ──────────────────────────────────────────────────────
 
-function extractUserProfile(data) {
-  const basic = data?.data?.basic_info || data?.data || {};
+function extractUserProfile(data, sourceUrl) {
+  // Response per user-xhs.txt: data.data.basic_info + data.data.interactions[]
+  // user_id is NOT in the response body — must be taken from URL ?target_user_id=
+  const basic        = data?.data?.basic_info || {};
   const interactions = data?.data?.interactions || [];
 
-  const fansObj    = interactions.find(i => i.type === 'fans');
-  const followsObj = interactions.find(i => i.type === 'follows');
+  let user_id = '';
+  if (sourceUrl) {
+    try {
+      const params = new URL(sourceUrl).searchParams;
+      user_id = params.get('target_user_id') || params.get('user_id') || '';
+    } catch (_) {}
+  }
+  if (!user_id) return; // can't identify without user_id
+
+  const fansObj        = interactions.find(i => i.type === 'fans');
+  const followsObj     = interactions.find(i => i.type === 'follows');
+  const interactionObj = interactions.find(i => i.type === 'interaction');
 
   const profile = {
-    user_id:    basic.red_id    || basic.userid   || basic.user_id ||
-                basic.id        || data?.data?.user_id || '',
-    nickname:   basic.nickname  || basic.name     || '',
-    avatar_url: basic.imageb    || basic.images   || basic.avatar || basic.image || '',
-    bio:        basic.desc      || basic.bio      || basic.description || '',
-    fans:       parseCount(fansObj?.count    || fansObj?.value    || basic.fans    || 0),
-    following:  parseCount(followsObj?.count || followsObj?.value || basic.follows || 0),
-    posts:      [],
+    user_id,
+    nickname:    basic.nickname    || '',
+    avatar_url:  basic.imageb      || basic.images || '',  // imageb = larger avatar
+    bio:         basic.desc        || '',
+    fans:        parseCount(fansObj?.count        || 0),
+    following:   parseCount(followsObj?.count     || 0),
+    red_id:      basic.red_id      || '',
+    ip_location: basic.ip_location || '',
+    total_likes: parseCount(interactionObj?.count || 0),
+    gender:      basic.gender      || 0,
+    posts:       [],
   };
 
-  if (profile.user_id) {
-    window.postMessage({ __xhsProfile: true, profile }, '*');
-  }
+  window.postMessage({ __xhsProfile: true, profile }, '*');
 }
 
 // ── extract user posts (from profile page) ────────────────────────────────────
@@ -285,30 +299,38 @@ function extractUserPosts(data, sourceUrl) {
     user_id = u.searchParams.get('user_id') || u.searchParams.get('target_user_id') || '';
   } catch (_) {}
 
-  // Some API responses include user info alongside their posts
-  const ui = data?.data?.user_info || data?.data?.user || {};
-  if (user_id && (ui.nickname || ui.name)) {
+  // user_posted API embeds user info in each note's .user field — use first note
+  const firstUser = notes[0]?.user || {};
+  if (user_id && (firstUser.nickname || firstUser.nick_name)) {
     window.postMessage({
       __xhsProfile: true,
       profile: {
         user_id,
-        nickname:   ui.nickname || ui.name || '',
-        avatar_url: ui.image    || ui.imageb || ui.avatar || '',
-        bio:        ui.desc     || ui.bio    || '',
-        fans:       parseCount(ui.fans || 0),
-        following:  parseCount(ui.follows || ui.following || 0),
+        nickname:   firstUser.nickname  || firstUser.nick_name || '',
+        avatar_url: firstUser.avatar    || firstUser.imageb    || '',
+        bio:        '',
+        fans:       0,
+        following:  0,
+        red_id:     '',
+        ip_location: '',
+        total_likes: 0,
+        gender:     0,
         posts:      [],
       }
     }, '*');
   }
 
-  const posts = notes.map(n => ({
-    note_id:   n.note_id || n.id || '',
-    title:     n.display_title || n.title || '',
-    cover_url: n.cover?.url_default || n.cover?.url_pre || '',
-    likes:     parseCount(n.interact_info?.liked_count     || n.interact_info?.like_count),
-    collects:  parseCount(n.interact_info?.collected_count || n.interact_info?.collect_count),
-  })).filter(p => p.note_id);
+  const posts = notes.map(n => {
+    // Cover: prefer WB_DFT from info_list, fall back to url_default / url_pre
+    const dftInfo = (n.cover?.info_list || []).find(i => i.image_scene === 'WB_DFT');
+    return {
+      note_id:   n.note_id || n.id || '',
+      title:     n.display_title || n.title || '',
+      cover_url: dftInfo?.url || n.cover?.url_default || n.cover?.url_pre || '',
+      likes:     parseCount(n.interact_info?.liked_count     || n.interact_info?.like_count),
+      collects:  parseCount(n.interact_info?.collected_count || n.interact_info?.collect_count),
+    };
+  }).filter(p => p.note_id);
 
   if (posts.length > 0) {
     window.postMessage({ __xhsUserPosts: true, user_id, posts }, '*');
@@ -341,7 +363,7 @@ window.fetch = async function (...args) {
     response.clone().json().then(data => extractComments(data, url)).catch(() => {});
   }
   if (isProfileUrl(url)) {
-    response.clone().json().then(data => extractUserProfile(data)).catch(() => {});
+    response.clone().json().then(data => extractUserProfile(data, url)).catch(() => {});
   }
   if (isUserPostsUrl(url)) {
     response.clone().json().then(data => extractUserPosts(data, url)).catch(() => {});
@@ -380,7 +402,7 @@ XMLHttpRequest.prototype.send = function (...args) {
         extractComments(data, this.__xhs_url);
       }
       if (this.__xhs_url && isProfileUrl(this.__xhs_url)) {
-        extractUserProfile(data);
+        extractUserProfile(data, this.__xhs_url);
       }
       if (this.__xhs_url && isUserPostsUrl(this.__xhs_url)) {
         extractUserPosts(data, this.__xhs_url);

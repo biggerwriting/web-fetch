@@ -929,6 +929,22 @@ def lookup_image_cache(urls: list[str]) -> dict[str, str]:
 # History Browser — 浏览历史存储
 # ═══════════════════════════════════════════════════════════════════════════════
 
+def _migrate_profile_columns() -> None:
+    """Add new columns to xhs_profiles if they don't exist (idempotent)."""
+    new_cols = [
+        ("red_id",      "TEXT    NOT NULL DEFAULT ''"),
+        ("ip_location", "TEXT    NOT NULL DEFAULT ''"),
+        ("total_likes", "INTEGER NOT NULL DEFAULT 0"),
+        ("gender",      "INTEGER NOT NULL DEFAULT 0"),
+    ]
+    with _connect() as conn:
+        for col, col_def in new_cols:
+            try:
+                conn.execute(f"ALTER TABLE xhs_profiles ADD COLUMN {col} {col_def}")
+            except Exception:
+                pass  # column already exists
+
+
 def _init_history_tables() -> None:
     with _connect() as conn:
         conn.executescript("""
@@ -966,10 +982,15 @@ def _init_history_tables() -> None:
                 bio         TEXT NOT NULL DEFAULT '',
                 fans        INTEGER NOT NULL DEFAULT 0,
                 following   INTEGER NOT NULL DEFAULT 0,
+                red_id      TEXT NOT NULL DEFAULT '',
+                ip_location TEXT NOT NULL DEFAULT '',
+                total_likes INTEGER NOT NULL DEFAULT 0,
+                gender      INTEGER NOT NULL DEFAULT 0,
                 posts       TEXT NOT NULL DEFAULT '[]',
                 captured_at TEXT NOT NULL DEFAULT ''
             );
         """)
+    _migrate_profile_columns()  # add new columns to existing DBs
 
 
 def upsert_note_detail(note: dict) -> None:
@@ -1045,22 +1066,31 @@ def save_note_comments(note_id: str, comments: list[dict]) -> None:
 
 
 def upsert_profile(profile: dict) -> None:
-    """Insert or replace an author profile."""
+    """Insert or replace an author profile (including new extra fields)."""
     _init_history_tables()
     from datetime import datetime
+    # Only update non-zero/non-empty fields so a basic stub doesn't overwrite a rich record
+    fans        = profile.get("fans", 0) or 0
+    following   = profile.get("following", 0) or 0
+    total_likes = profile.get("total_likes", 0) or 0
+    gender      = profile.get("gender", 0) or 0
     with _connect() as conn:
         conn.execute(
             """
             INSERT INTO xhs_profiles
-                (user_id, nickname, avatar_url, bio, fans, following, posts, captured_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                (user_id, nickname, avatar_url, bio, fans, following,
+                 red_id, ip_location, total_likes, gender, posts, captured_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(user_id) DO UPDATE SET
-                nickname    = excluded.nickname,
-                avatar_url  = excluded.avatar_url,
-                bio         = excluded.bio,
-                fans        = excluded.fans,
-                following   = excluded.following,
-                posts       = excluded.posts,
+                nickname    = CASE WHEN excluded.nickname    != '' THEN excluded.nickname    ELSE nickname    END,
+                avatar_url  = CASE WHEN excluded.avatar_url  != '' THEN excluded.avatar_url  ELSE avatar_url  END,
+                bio         = CASE WHEN excluded.bio         != '' THEN excluded.bio         ELSE bio         END,
+                fans        = CASE WHEN excluded.fans        >  0  THEN excluded.fans        ELSE fans        END,
+                following   = CASE WHEN excluded.following   >  0  THEN excluded.following   ELSE following   END,
+                red_id      = CASE WHEN excluded.red_id      != '' THEN excluded.red_id      ELSE red_id      END,
+                ip_location = CASE WHEN excluded.ip_location != '' THEN excluded.ip_location ELSE ip_location END,
+                total_likes = CASE WHEN excluded.total_likes >  0  THEN excluded.total_likes ELSE total_likes END,
+                gender      = CASE WHEN excluded.gender      >  0  THEN excluded.gender      ELSE gender      END,
                 captured_at = excluded.captured_at
             """,
             (
@@ -1068,8 +1098,10 @@ def upsert_profile(profile: dict) -> None:
                 profile.get("nickname", ""),
                 profile.get("avatar_url", ""),
                 profile.get("bio", ""),
-                profile.get("fans", 0),
-                profile.get("following", 0),
+                fans, following,
+                profile.get("red_id", ""),
+                profile.get("ip_location", ""),
+                total_likes, gender,
                 json.dumps(profile.get("posts") or [], ensure_ascii=False),
                 datetime.now().isoformat(timespec="seconds"),
             ),
