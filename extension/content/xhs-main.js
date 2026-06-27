@@ -55,6 +55,18 @@ function isXhsApiUrl(url) {
   return XHS_API_PATTERNS.some(p => url.includes(p));
 }
 
+// ── 新增：帖子详情 / 评论 / 主页 ─────────────────────────────────────────────
+
+const XHS_DETAIL_PATTERNS    = ['/api/sns/web/v1/feed'];
+const XHS_COMMENT_PATTERNS   = ['/api/sns/web/v2/comment/page'];
+const XHS_PROFILE_PATTERNS   = ['/api/sns/web/v1/user/otherinfo'];
+const XHS_USERPOSTS_PATTERNS = ['/api/sns/web/v2/user/posted'];
+
+function isDetailUrl(url)    { return url && XHS_DETAIL_PATTERNS.some(p => url.includes(p)); }
+function isCommentUrl(url)   { return url && XHS_COMMENT_PATTERNS.some(p => url.includes(p)); }
+function isProfileUrl(url)   { return url && XHS_PROFILE_PATTERNS.some(p => url.includes(p)); }
+function isUserPostsUrl(url) { return url && XHS_USERPOSTS_PATTERNS.some(p => url.includes(p)); }
+
 // ── count normalizer (mirrors Python _parse_count) ───────────────────────────
 
 function parseCount(raw) {
@@ -143,6 +155,136 @@ function extractNotes(data) {
   return notes;
 }
 
+// ── extract note detail (full content) ───────────────────────────────────────
+
+function extractNoteDetail(data, sourceUrl) {
+  // Support both single-item and list response structures
+  const items = data?.data?.items || data?.items || [];
+  const single = data?.data?.note_card
+    ? [{ note_card: data.data.note_card, id: data.data.note_id }]
+    : [];
+  const all = items.length > 0 ? items : single;
+
+  for (const item of all) {
+    const card = item.note_card || item;
+    const note_id = String(item.id || card.note_id || card.id || '');
+    if (!note_id) continue;
+
+    const images = [];
+    for (const img of card.image_list || []) {
+      const info = (img.info_list || []).find(i => i.image_scene === 'WB_DFT');
+      if (info?.url) images.push(info.url);
+      else if (img.url) images.push(img.url);
+    }
+    if (images.length === 0) {
+      const cover = card.cover || {};
+      const cu = cover.url_default || cover.url_pre || '';
+      if (cu) images.push(cu);
+    }
+
+    let video_url = null;
+    const h264 = card.video?.media?.stream?.h264?.[0];
+    if (h264) video_url = h264.master_url || h264.backup_urls?.[0] || null;
+
+    const interact = card.interact_info || {};
+    const _get = (obj, ...keys) => { for (const k of keys) if (k in obj) return obj[k]; };
+    const user = card.user || {};
+
+    const note = {
+      note_id,
+      title:          card.display_title || card.title || '',
+      full_content:   card.desc || '',
+      images,
+      video_url,
+      author_id:      user.user_id || '',
+      author_name:    user.nickname || user.nick_name || '',
+      likes:          parseCount(_get(interact, 'liked_count', 'like_count')),
+      collects:       parseCount(_get(interact, 'collected_count', 'collect_count')),
+      comments_count: parseCount(_get(interact, 'comment_count', 'comments_count')),
+      tags:           (card.tag_list || []).map(t => t.name).filter(Boolean),
+      source_url:     sourceUrl || `https://www.xiaohongshu.com/explore/${note_id}`,
+    };
+
+    if (note.full_content || note.title) {
+      window.postMessage({ __xhsNoteDetail: true, note }, '*');
+      // Queue images for caching via existing PerformanceObserver pipeline
+      for (const imgUrl of images) {
+        if (imgUrl) pendingImageUrls.set(imgUrl, note_id);
+      }
+    }
+  }
+}
+
+// ── extract comments ──────────────────────────────────────────────────────────
+
+function extractComments(data) {
+  const note_id = data?.data?.note_id || data?.note_id || '';
+  const rawComments = data?.data?.comments || data?.comments || [];
+  if (!note_id || rawComments.length === 0) return;
+
+  const comments = rawComments.map(c => ({
+    author_name:   c.user_info?.nickname || c.user?.nickname || '',
+    author_avatar: c.user_info?.image    || c.user?.image    || '',
+    content:       c.content || '',
+    likes:         parseCount(c.like_count),
+    created_at:    c.create_time
+      ? new Date(Number(c.create_time) * 1000).toISOString()
+      : '',
+  }));
+
+  window.postMessage({ __xhsComments: true, note_id, comments }, '*');
+}
+
+// ── extract user profile ──────────────────────────────────────────────────────
+
+function extractUserProfile(data) {
+  const basic = data?.data?.basic_info || data?.data || {};
+  const interactions = data?.data?.interactions || [];
+
+  const fansObj    = interactions.find(i => i.type === 'fans');
+  const followsObj = interactions.find(i => i.type === 'follows');
+
+  const profile = {
+    user_id:    basic.red_id   || basic.userid || basic.user_id || '',
+    nickname:   basic.nickname || '',
+    avatar_url: basic.imageb   || basic.images || basic.avatar  || '',
+    bio:        basic.desc     || basic.bio    || '',
+    fans:       parseCount(fansObj?.count    || fansObj?.value    || 0),
+    following:  parseCount(followsObj?.count || followsObj?.value || 0),
+    posts:      [],
+  };
+
+  if (profile.user_id) {
+    window.postMessage({ __xhsProfile: true, profile }, '*');
+  }
+}
+
+// ── extract user posts (from profile page) ────────────────────────────────────
+
+function extractUserPosts(data, sourceUrl) {
+  const notes = data?.data?.notes || data?.notes || [];
+  if (notes.length === 0) return;
+
+  // Extract user_id from URL query string (?user_id=xxx or ?target_user_id=xxx)
+  let user_id = '';
+  try {
+    const u = new URL(sourceUrl);
+    user_id = u.searchParams.get('user_id') || u.searchParams.get('target_user_id') || '';
+  } catch (_) {}
+
+  const posts = notes.map(n => ({
+    note_id:   n.note_id || n.id || '',
+    title:     n.display_title || n.title || '',
+    cover_url: n.cover?.url_default || n.cover?.url_pre || '',
+    likes:     parseCount(n.interact_info?.liked_count    || n.interact_info?.like_count),
+    collects:  parseCount(n.interact_info?.collected_count || n.interact_info?.collect_count),
+  })).filter(p => p.note_id);
+
+  if (posts.length > 0) {
+    window.postMessage({ __xhsUserPosts: true, user_id, posts }, '*');
+  }
+}
+
 // ── intercept window.fetch ────────────────────────────────────────────────────
 
 const _origFetch = window.fetch;
@@ -162,6 +304,19 @@ window.fetch = async function (...args) {
     }).catch(() => {});
   }
 
+  if (isDetailUrl(url)) {
+    response.clone().json().then(data => extractNoteDetail(data, url)).catch(() => {});
+  }
+  if (isCommentUrl(url)) {
+    response.clone().json().then(data => extractComments(data)).catch(() => {});
+  }
+  if (isProfileUrl(url)) {
+    response.clone().json().then(data => extractUserProfile(data)).catch(() => {});
+  }
+  if (isUserPostsUrl(url)) {
+    response.clone().json().then(data => extractUserPosts(data, url)).catch(() => {});
+  }
+
   return response;
 };
 
@@ -176,10 +331,10 @@ XMLHttpRequest.prototype.open = function (method, url, ...rest) {
 };
 
 XMLHttpRequest.prototype.send = function (...args) {
-  if (this.__xhs_url && isXhsApiUrl(this.__xhs_url)) {
-    this.addEventListener('load', () => {
-      try {
-        const data = JSON.parse(this.responseText);
+  this.addEventListener('load', () => {
+    try {
+      const data = JSON.parse(this.responseText);
+      if (this.__xhs_url && isXhsApiUrl(this.__xhs_url)) {
         const notes = extractNotes(data);
         if (notes.length > 0) {
           window.postMessage(
@@ -187,8 +342,20 @@ XMLHttpRequest.prototype.send = function (...args) {
             '*'
           );
         }
-      } catch (_e) {}
-    });
-  }
+      }
+      if (this.__xhs_url && isDetailUrl(this.__xhs_url)) {
+        extractNoteDetail(data, this.__xhs_url);
+      }
+      if (this.__xhs_url && isCommentUrl(this.__xhs_url)) {
+        extractComments(data);
+      }
+      if (this.__xhs_url && isProfileUrl(this.__xhs_url)) {
+        extractUserProfile(data);
+      }
+      if (this.__xhs_url && isUserPostsUrl(this.__xhs_url)) {
+        extractUserPosts(data, this.__xhs_url);
+      }
+    } catch (_e) {}
+  });
   return _origSend.apply(this, args);
 };
