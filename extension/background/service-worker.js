@@ -21,6 +21,12 @@ self.addEventListener('activate', (event) => {
 // ── message handler ───────────────────────────────────────────────────────────
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  // ── Image blob from extension ─────────────────────────────────────────────
+  if (msg.type === 'IMG_BLOB') {
+    sendImageBlob(msg).catch(() => {});
+    return false; // fire-and-forget，不 sendResponse
+  }
+
   if (msg.type !== 'CAPTURE') return false;
 
   // XHS: msg.notes is an array of note objects
@@ -58,6 +64,20 @@ async function sendCapture(payload) {
     await enqueue(payload);
     return null;
   }
+}
+
+// ── send one image blob to FastAPI ────────────────────────────────────────────
+
+async function sendImageBlob(msg) {
+  await fetch(`${API_BASE}/img-cache`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      url:     msg.url,
+      note_id: msg.note_id,
+      data:    msg.data,
+    }),
+  });
 }
 
 // ── offline queue helpers ─────────────────────────────────────────────────────
