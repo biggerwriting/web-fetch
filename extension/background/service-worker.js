@@ -27,6 +27,38 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return false; // fire-and-forget，不 sendResponse
   }
 
+  // ── History: note detail ──────────────────────────────────────────────────
+  if (msg.type === 'NOTE_DETAIL') {
+    sendHistoryData('/history/note-detail', msg.note).catch(() => {});
+    return false;
+  }
+
+  // ── History: comments ─────────────────────────────────────────────────────
+  if (msg.type === 'COMMENTS') {
+    sendHistoryData('/history/comments', {
+      note_id:  msg.note_id,
+      comments: msg.comments,
+    }).catch(() => {});
+    return false;
+  }
+
+  // ── History: author profile ───────────────────────────────────────────────
+  if (msg.type === 'PROFILE') {
+    sendHistoryData('/history/profile', msg.profile).catch(() => {});
+    return false;
+  }
+
+  // ── History: user posts (profile page) ───────────────────────────────────
+  if (msg.type === 'USER_POSTS') {
+    if (msg.user_id) {
+      sendHistoryData('/history/profile-posts', {
+        user_id: msg.user_id,
+        posts:   msg.posts,
+      }).catch(() => {});
+    }
+    return false;
+  }
+
   if (msg.type !== 'CAPTURE') return false;
 
   // XHS: msg.notes is an array of note objects
@@ -77,6 +109,16 @@ async function sendImageBlob(msg) {
       note_id: msg.note_id,
       data:    msg.data,
     }),
+  });
+}
+
+// ── send history data to FastAPI ──────────────────────────────────────────────
+
+async function sendHistoryData(path, payload) {
+  await fetch(`${API_BASE}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
   });
 }
 
