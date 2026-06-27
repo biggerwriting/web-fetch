@@ -20,11 +20,50 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 import storage
-from fastapi import APIRouter, HTTPException
+import urllib.request
+import web.image_cache as _ic
+from fastapi import APIRouter, BackgroundTasks, HTTPException
 from pydantic import BaseModel
 from typing import Any, Optional
 
 router = APIRouter()
+
+_UA = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+)
+
+
+def _download_image(url: str) -> None:
+    """Download one CDN image server-side and cache locally. Silent on failure."""
+    if not url or not url.startswith("http"):
+        return
+    try:
+        # Skip if already cached on disk
+        mime_guess = "image/webp" if "webp" in url.lower() else "image/jpeg"
+        filename = _ic.url_to_filename(url, mime_guess)
+        if (_ic.IMAGES_DIR / filename).exists():
+            storage.save_image_cache(url, filename)
+            return
+
+        req = urllib.request.Request(
+            url,
+            headers={
+                "Referer": "https://www.xiaohongshu.com/",
+                "User-Agent": _UA,
+                "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            ct = resp.headers.get("Content-Type", "").split(";")[0].strip()
+            mime = ct if ct.startswith("image/") else mime_guess
+            filename = _ic.url_to_filename(url, mime)
+            data = resp.read()
+
+        if _ic.save_image_file(filename, data):
+            storage.save_image_cache(url, filename)
+    except Exception:
+        pass
 
 
 # ── request models ────────────────────────────────────────────────────────────
@@ -75,9 +114,12 @@ class ProfilePostsIn(BaseModel):
 # ── POST routes ───────────────────────────────────────────────────────────────
 
 @router.post("/history/note-detail")
-def post_note_detail(body: NoteDetailIn) -> dict:
-    """Save one note detail from the extension."""
-    storage.upsert_note_detail(body.model_dump())
+def post_note_detail(body: NoteDetailIn, background_tasks: BackgroundTasks) -> dict:
+    """Save one note detail from the extension; kick off server-side image download."""
+    note = body.model_dump()
+    storage.upsert_note_detail(note)
+    for img_url in note.get("images") or []:
+        background_tasks.add_task(_download_image, img_url)
     return {"status": "ok"}
 
 
@@ -105,6 +147,18 @@ def post_profile_posts(body: ProfilePostsIn) -> dict:
 
 # ── GET routes ────────────────────────────────────────────────────────────────
 
+def _substitute_local_images(imgs: list[str], only_local: bool = True) -> list[str]:
+    """Replace CDN URLs with /local-images/... paths.
+    If only_local=True, exclude images that aren't locally cached yet.
+    """
+    if not imgs:
+        return []
+    local_map = storage.lookup_image_cache(imgs)
+    if only_local:
+        return [f"/local-images/{local_map[u]}" for u in imgs if u in local_map]
+    return [f"/local-images/{local_map[u]}" if u in local_map else u for u in imgs]
+
+
 @router.get("/history/notes")
 def get_history_notes(
     q: Optional[str] = "",
@@ -112,16 +166,28 @@ def get_history_notes(
     limit: int = 50,
     offset: int = 0,
 ) -> list[dict]:
-    """List/search note details."""
-    return storage.search_note_details(q or "", date or "", limit, offset)
+    """List/search note details. Images replaced with local-only paths."""
+    notes = storage.search_note_details(q or "", date or "", limit, offset)
+    all_urls = [u for n in notes for u in (n.get("images") or [])]
+    if all_urls:
+        local_map = storage.lookup_image_cache(all_urls)
+        for n in notes:
+            n["images"] = [
+                f"/local-images/{local_map[u]}"
+                for u in (n.get("images") or [])
+                if u in local_map
+            ]
+    return notes
 
 
 @router.get("/history/note/{note_id}")
 def get_history_note(note_id: str) -> dict:
-    """Return one note detail + comments."""
+    """Return one note detail + comments. Images replaced with local-only paths."""
     result = storage.get_note_detail_full(note_id)
     if not result:
         raise HTTPException(status_code=404, detail="Note not found")
+    note = result["note"]
+    note["images"] = _substitute_local_images(note.get("images") or [])
     return result
 
 

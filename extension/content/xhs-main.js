@@ -57,10 +57,15 @@ function isXhsApiUrl(url) {
 
 // ── 新增：帖子详情 / 评论 / 主页 ─────────────────────────────────────────────
 
-const XHS_DETAIL_PATTERNS    = ['/api/sns/web/v1/feed'];
-const XHS_COMMENT_PATTERNS   = ['/api/sns/web/v2/comment/page'];
-const XHS_PROFILE_PATTERNS   = ['/api/sns/web/v1/user/otherinfo'];
-const XHS_USERPOSTS_PATTERNS = ['/api/sns/web/v2/user/posted'];
+const XHS_DETAIL_PATTERNS    = ['/api/sns/web/v1/feed', '/api/sns/web/v4/note/detail'];
+const XHS_COMMENT_PATTERNS   = ['/api/sns/web/v2/comment/page', '/api/sns/web/v1/comment/page'];
+const XHS_PROFILE_PATTERNS   = [
+  '/api/sns/web/v1/user/otherinfo',
+  '/api/sns/web/v2/user/otherinfo',
+  '/api/sns/web/v1/user/detail',
+  '/api/sns/web/v2/user/profile',
+];
+const XHS_USERPOSTS_PATTERNS = ['/api/sns/web/v2/user/posted', '/api/sns/web/v1/user/posted'];
 
 function isDetailUrl(url)    { return url && XHS_DETAIL_PATTERNS.some(p => url.includes(p)); }
 function isCommentUrl(url)   { return url && XHS_COMMENT_PATTERNS.some(p => url.includes(p)); }
@@ -217,8 +222,15 @@ function extractNoteDetail(data, sourceUrl) {
 
 // ── extract comments ──────────────────────────────────────────────────────────
 
-function extractComments(data) {
-  const note_id = data?.data?.note_id || data?.note_id || '';
+function extractComments(data, sourceUrl) {
+  // note_id may be in URL query params (?note_id=xxx) or in the response body
+  let note_id = data?.data?.note_id || data?.note_id || '';
+  if (!note_id && sourceUrl) {
+    try {
+      const params = new URL(sourceUrl).searchParams;
+      note_id = params.get('note_id') || params.get('source_note_id') || '';
+    } catch (_) {}
+  }
   const rawComments = data?.data?.comments || data?.comments || [];
   if (!note_id || rawComments.length === 0) return;
 
@@ -245,12 +257,13 @@ function extractUserProfile(data) {
   const followsObj = interactions.find(i => i.type === 'follows');
 
   const profile = {
-    user_id:    basic.red_id   || basic.userid || basic.user_id || '',
-    nickname:   basic.nickname || '',
-    avatar_url: basic.imageb   || basic.images || basic.avatar  || '',
-    bio:        basic.desc     || basic.bio    || '',
-    fans:       parseCount(fansObj?.count    || fansObj?.value    || 0),
-    following:  parseCount(followsObj?.count || followsObj?.value || 0),
+    user_id:    basic.red_id    || basic.userid   || basic.user_id ||
+                basic.id        || data?.data?.user_id || '',
+    nickname:   basic.nickname  || basic.name     || '',
+    avatar_url: basic.imageb    || basic.images   || basic.avatar || basic.image || '',
+    bio:        basic.desc      || basic.bio      || basic.description || '',
+    fans:       parseCount(fansObj?.count    || fansObj?.value    || basic.fans    || 0),
+    following:  parseCount(followsObj?.count || followsObj?.value || basic.follows || 0),
     posts:      [],
   };
 
@@ -272,11 +285,28 @@ function extractUserPosts(data, sourceUrl) {
     user_id = u.searchParams.get('user_id') || u.searchParams.get('target_user_id') || '';
   } catch (_) {}
 
+  // Some API responses include user info alongside their posts
+  const ui = data?.data?.user_info || data?.data?.user || {};
+  if (user_id && (ui.nickname || ui.name)) {
+    window.postMessage({
+      __xhsProfile: true,
+      profile: {
+        user_id,
+        nickname:   ui.nickname || ui.name || '',
+        avatar_url: ui.image    || ui.imageb || ui.avatar || '',
+        bio:        ui.desc     || ui.bio    || '',
+        fans:       parseCount(ui.fans || 0),
+        following:  parseCount(ui.follows || ui.following || 0),
+        posts:      [],
+      }
+    }, '*');
+  }
+
   const posts = notes.map(n => ({
     note_id:   n.note_id || n.id || '',
     title:     n.display_title || n.title || '',
     cover_url: n.cover?.url_default || n.cover?.url_pre || '',
-    likes:     parseCount(n.interact_info?.liked_count    || n.interact_info?.like_count),
+    likes:     parseCount(n.interact_info?.liked_count     || n.interact_info?.like_count),
     collects:  parseCount(n.interact_info?.collected_count || n.interact_info?.collect_count),
   })).filter(p => p.note_id);
 
@@ -308,7 +338,7 @@ window.fetch = async function (...args) {
     response.clone().json().then(data => extractNoteDetail(data, url)).catch(() => {});
   }
   if (isCommentUrl(url)) {
-    response.clone().json().then(data => extractComments(data)).catch(() => {});
+    response.clone().json().then(data => extractComments(data, url)).catch(() => {});
   }
   if (isProfileUrl(url)) {
     response.clone().json().then(data => extractUserProfile(data)).catch(() => {});
@@ -347,7 +377,7 @@ XMLHttpRequest.prototype.send = function (...args) {
         extractNoteDetail(data, this.__xhs_url);
       }
       if (this.__xhs_url && isCommentUrl(this.__xhs_url)) {
-        extractComments(data);
+        extractComments(data, this.__xhs_url);
       }
       if (this.__xhs_url && isProfileUrl(this.__xhs_url)) {
         extractUserProfile(data);

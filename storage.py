@@ -1077,9 +1077,20 @@ def upsert_profile(profile: dict) -> None:
 
 
 def update_profile_posts(user_id: str, posts: list[dict]) -> None:
-    """Update only the posts field for an existing profile. No-op if not found."""
+    """Update the posts field for a profile, creating a minimal record if none exists."""
+    if not user_id:
+        return
     _init_history_tables()
     with _connect() as conn:
+        # Create a minimal stub if the profile doesn't exist yet
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO xhs_profiles
+                (user_id, captured_at)
+            VALUES (?, datetime('now'))
+            """,
+            (user_id,),
+        )
         conn.execute(
             "UPDATE xhs_profiles SET posts = ? WHERE user_id = ?",
             (json.dumps(posts, ensure_ascii=False), user_id),
