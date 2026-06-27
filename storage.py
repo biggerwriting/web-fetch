@@ -865,3 +865,61 @@ def cleanup_old_captures() -> None:
             """,
             (cutoff_normal, cutoff_deleted),
         )
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Image Cache — 本地图片缓存索引
+# ═══════════════════════════════════════════════════════════════════════════════
+
+def _init_image_cache_table() -> None:
+    with _connect() as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS image_cache (
+                url_hash       TEXT PRIMARY KEY,
+                local_filename TEXT NOT NULL,
+                original_url   TEXT NOT NULL,
+                cached_at      TEXT NOT NULL
+            )
+        """)
+
+
+def save_image_cache(url: str, filename: str) -> None:
+    """Record that `url` has been cached as `filename`. Idempotent."""
+    import hashlib
+    url_hash = hashlib.md5(url.encode()).hexdigest()[:16]
+    _init_image_cache_table()
+    with _connect() as conn:
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO image_cache
+                (url_hash, local_filename, original_url, cached_at)
+            VALUES (?, ?, ?, datetime('now'))
+            """,
+            (url_hash, filename, url),
+        )
+
+
+def lookup_image_cache(urls: list[str]) -> dict[str, str]:
+    """
+    Given a list of CDN URLs, return {cdn_url: local_filename}
+    for those that have been cached locally. Missing URLs are absent.
+    """
+    if not urls:
+        return {}
+    import hashlib
+    _init_image_cache_table()
+    hash_to_url = {
+        hashlib.md5(u.encode()).hexdigest()[:16]: u
+        for u in urls
+    }
+    placeholders = ",".join("?" * len(hash_to_url))
+    with _connect() as conn:
+        rows = conn.execute(
+            f"SELECT url_hash, local_filename FROM image_cache WHERE url_hash IN ({placeholders})",
+            list(hash_to_url.keys()),
+        ).fetchall()
+    return {
+        hash_to_url[row["url_hash"]]: row["local_filename"]
+        for row in rows
+        if row["url_hash"] in hash_to_url
+    }
