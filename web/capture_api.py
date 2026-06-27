@@ -76,10 +76,37 @@ def post_captures_batch(body: BatchIn) -> dict:
 
 @router.get("/review/daily")
 def get_review_daily(date: Optional[str] = None) -> list[dict]:
-    """Return captures for a date (default: today). Also triggers cleanup."""
+    """Return captures for a date (default: today). Also triggers cleanup.
+    XHS image URLs are transparently substituted with local /local-images/ paths
+    when the image has been cached.
+    """
     storage.cleanup_old_captures()
     date_str = date or _date.today().isoformat()
-    return storage.get_daily_captures(date_str)
+    captures = storage.get_daily_captures(date_str)
+
+    # Collect all CDN image URLs from XHS captures
+    all_cdn_urls: list[str] = [
+        url
+        for c in captures
+        if c.get("platform") == "xhs"
+        for url in (c.get("platform_detail") or {}).get("images") or []
+    ]
+
+    if all_cdn_urls:
+        # Batch lookup — {cdn_url: local_filename}
+        local_map = storage.lookup_image_cache(all_cdn_urls)
+        for c in captures:
+            if c.get("platform") != "xhs":
+                continue
+            pd = c.get("platform_detail") or {}
+            imgs = pd.get("images") or []
+            if imgs and local_map:
+                pd["images"] = [
+                    f"/local-images/{local_map[u]}" if u in local_map else u
+                    for u in imgs
+                ]
+
+    return captures
 
 
 @router.get("/review/history")
