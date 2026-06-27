@@ -923,3 +923,261 @@ def lookup_image_cache(urls: list[str]) -> dict[str, str]:
         for row in rows
         if row["url_hash"] in hash_to_url
     }
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# History Browser — 浏览历史存储
+# ═══════════════════════════════════════════════════════════════════════════════
+
+def _init_history_tables() -> None:
+    with _connect() as conn:
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS xhs_note_details (
+                note_id        TEXT PRIMARY KEY,
+                title          TEXT NOT NULL DEFAULT '',
+                full_content   TEXT NOT NULL DEFAULT '',
+                images         TEXT NOT NULL DEFAULT '[]',
+                video_url      TEXT,
+                author_id      TEXT NOT NULL DEFAULT '',
+                author_name    TEXT NOT NULL DEFAULT '',
+                likes          INTEGER NOT NULL DEFAULT 0,
+                collects       INTEGER NOT NULL DEFAULT 0,
+                comments_count INTEGER NOT NULL DEFAULT 0,
+                tags           TEXT NOT NULL DEFAULT '[]',
+                captured_at    TEXT NOT NULL DEFAULT '',
+                source_url     TEXT NOT NULL DEFAULT ''
+            );
+
+            CREATE TABLE IF NOT EXISTS xhs_note_comments (
+                id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                note_id       TEXT NOT NULL,
+                author_name   TEXT NOT NULL DEFAULT '',
+                author_avatar TEXT NOT NULL DEFAULT '',
+                content       TEXT NOT NULL DEFAULT '',
+                likes         INTEGER NOT NULL DEFAULT 0,
+                created_at    TEXT NOT NULL DEFAULT '',
+                captured_at   TEXT NOT NULL DEFAULT ''
+            );
+
+            CREATE TABLE IF NOT EXISTS xhs_profiles (
+                user_id     TEXT PRIMARY KEY,
+                nickname    TEXT NOT NULL DEFAULT '',
+                avatar_url  TEXT NOT NULL DEFAULT '',
+                bio         TEXT NOT NULL DEFAULT '',
+                fans        INTEGER NOT NULL DEFAULT 0,
+                following   INTEGER NOT NULL DEFAULT 0,
+                posts       TEXT NOT NULL DEFAULT '[]',
+                captured_at TEXT NOT NULL DEFAULT ''
+            );
+        """)
+
+
+def upsert_note_detail(note: dict) -> None:
+    """Insert or replace a note detail record."""
+    _init_history_tables()
+    from datetime import datetime
+    with _connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO xhs_note_details
+                (note_id, title, full_content, images, video_url,
+                 author_id, author_name, likes, collects, comments_count,
+                 tags, captured_at, source_url)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(note_id) DO UPDATE SET
+                title          = excluded.title,
+                full_content   = excluded.full_content,
+                images         = excluded.images,
+                video_url      = excluded.video_url,
+                author_id      = excluded.author_id,
+                author_name    = excluded.author_name,
+                likes          = excluded.likes,
+                collects       = excluded.collects,
+                comments_count = excluded.comments_count,
+                tags           = excluded.tags,
+                captured_at    = excluded.captured_at,
+                source_url     = excluded.source_url
+            """,
+            (
+                note["note_id"],
+                note.get("title", ""),
+                note.get("full_content", ""),
+                json.dumps(note.get("images") or [], ensure_ascii=False),
+                note.get("video_url"),
+                note.get("author_id", ""),
+                note.get("author_name", ""),
+                note.get("likes", 0),
+                note.get("collects", 0),
+                note.get("comments_count", 0),
+                json.dumps(note.get("tags") or [], ensure_ascii=False),
+                datetime.now().isoformat(timespec="seconds"),
+                note.get("source_url", ""),
+            ),
+        )
+
+
+def save_note_comments(note_id: str, comments: list[dict]) -> None:
+    """Replace all comments for a note (DELETE + INSERT)."""
+    _init_history_tables()
+    from datetime import datetime
+    captured_at = datetime.now().isoformat(timespec="seconds")
+    with _connect() as conn:
+        conn.execute("DELETE FROM xhs_note_comments WHERE note_id = ?", (note_id,))
+        conn.executemany(
+            """
+            INSERT INTO xhs_note_comments
+                (note_id, author_name, author_avatar, content, likes, created_at, captured_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (
+                    note_id,
+                    c.get("author_name", ""),
+                    c.get("author_avatar", ""),
+                    c.get("content", ""),
+                    c.get("likes", 0),
+                    c.get("created_at", ""),
+                    captured_at,
+                )
+                for c in comments
+            ],
+        )
+
+
+def upsert_profile(profile: dict) -> None:
+    """Insert or replace an author profile."""
+    _init_history_tables()
+    from datetime import datetime
+    with _connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO xhs_profiles
+                (user_id, nickname, avatar_url, bio, fans, following, posts, captured_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                nickname    = excluded.nickname,
+                avatar_url  = excluded.avatar_url,
+                bio         = excluded.bio,
+                fans        = excluded.fans,
+                following   = excluded.following,
+                posts       = excluded.posts,
+                captured_at = excluded.captured_at
+            """,
+            (
+                profile["user_id"],
+                profile.get("nickname", ""),
+                profile.get("avatar_url", ""),
+                profile.get("bio", ""),
+                profile.get("fans", 0),
+                profile.get("following", 0),
+                json.dumps(profile.get("posts") or [], ensure_ascii=False),
+                datetime.now().isoformat(timespec="seconds"),
+            ),
+        )
+
+
+def update_profile_posts(user_id: str, posts: list[dict]) -> None:
+    """Update only the posts field for an existing profile. No-op if not found."""
+    _init_history_tables()
+    with _connect() as conn:
+        conn.execute(
+            "UPDATE xhs_profiles SET posts = ? WHERE user_id = ?",
+            (json.dumps(posts, ensure_ascii=False), user_id),
+        )
+
+
+def search_note_details(
+    q: str = "", date: str = "", limit: int = 50, offset: int = 0
+) -> list[dict]:
+    """
+    Search note details with optional keyword (title/full_content/author_name)
+    and date (YYYY-MM-DD) filter. Returns newest-first.
+    """
+    _init_history_tables()
+    conditions: list[str] = []
+    params: list = []
+
+    if q:
+        conditions.append(
+            "(title LIKE ? OR full_content LIKE ? OR author_name LIKE ?)"
+        )
+        like = f"%{q}%"
+        params.extend([like, like, like])
+
+    if date:
+        conditions.append("captured_at LIKE ?")
+        params.append(f"{date}%")
+
+    where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
+    params.extend([limit, offset])
+
+    with _connect() as conn:
+        rows = conn.execute(
+            f"""
+            SELECT note_id, title, full_content, images, author_id, author_name,
+                   likes, collects, comments_count, tags, captured_at, source_url
+            FROM xhs_note_details
+            {where}
+            ORDER BY captured_at DESC
+            LIMIT ? OFFSET ?
+            """,
+            params,
+        ).fetchall()
+
+    result = []
+    for row in rows:
+        r = dict(row)
+        r["images"] = json.loads(r.get("images") or "[]")
+        r["tags"] = json.loads(r.get("tags") or "[]")
+        result.append(r)
+    return result
+
+
+def get_note_detail_full(note_id: str) -> dict:
+    """Return note detail + comments. Empty dict if not found."""
+    _init_history_tables()
+    with _connect() as conn:
+        note_row = conn.execute(
+            "SELECT * FROM xhs_note_details WHERE note_id = ?", (note_id,)
+        ).fetchone()
+        if not note_row:
+            return {}
+        note = dict(note_row)
+        note["images"] = json.loads(note.get("images") or "[]")
+        note["tags"] = json.loads(note.get("tags") or "[]")
+
+        comment_rows = conn.execute(
+            "SELECT * FROM xhs_note_comments WHERE note_id = ? ORDER BY id",
+            (note_id,),
+        ).fetchall()
+
+    return {"note": note, "comments": [dict(r) for r in comment_rows]}
+
+
+def list_profiles() -> list[dict]:
+    """Return all captured author profiles, newest-first."""
+    _init_history_tables()
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM xhs_profiles ORDER BY captured_at DESC"
+        ).fetchall()
+    result = []
+    for row in rows:
+        r = dict(row)
+        r["posts"] = json.loads(r.get("posts") or "[]")
+        result.append(r)
+    return result
+
+
+def get_profile(user_id: str) -> dict:
+    """Return one profile. Empty dict if not found."""
+    _init_history_tables()
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM xhs_profiles WHERE user_id = ?", (user_id,)
+        ).fetchone()
+    if not row:
+        return {}
+    r = dict(row)
+    r["posts"] = json.loads(r.get("posts") or "[]")
+    return r
