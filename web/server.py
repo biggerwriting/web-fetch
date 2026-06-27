@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from web.api import router as xhs_router
 from web.capture_api import router as capture_router
+from web.history_api import router as history_router
 import web.image_cache as _ic
 
 app = FastAPI(title="XHS Search History", docs_url=None, redoc_url=None)
@@ -27,6 +28,7 @@ app.add_middleware(
 
 app.include_router(xhs_router, prefix="/api")
 app.include_router(capture_router, prefix="/api")
+app.include_router(history_router, prefix="/api")
 
 # Serve locally cached images
 _ic.IMAGES_DIR.mkdir(parents=True, exist_ok=True)
@@ -45,3 +47,9 @@ def index() -> FileResponse:
 def review() -> FileResponse:
     """Serve the daily review page."""
     return FileResponse(str(_STATIC_DIR / "review.html"))
+
+
+@app.get("/history")
+def history() -> FileResponse:
+    """Serve the history browser SPA."""
+    return FileResponse(str(_STATIC_DIR / "history.html"))
